@@ -1,0 +1,28 @@
+name: Supabase keep-alive
+
+# Supabase pauses a free-tier project after about a week without database
+# traffic. The Vercel cron in vercel.json pings /api/keepalive daily; this is
+# the independent backup, so one scheduler being disabled never lets the
+# project pause. Twice a week leaves plenty of margin inside the 7-day window.
+on:
+  schedule:
+    - cron: '41 3 * * 1,4'
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping the database through the live site
+        env:
+          SITE_URL: ${{ vars.SITE_URL || 'https://namevetta.vercel.app' }}
+        run: |
+          for attempt in 1 2 3; do
+            body=$(curl -sS --max-time 30 "$SITE_URL/api/keepalive" || true)
+            echo "attempt $attempt: $body"
+            if echo "$body" | grep -q '"ok":true'; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::Keep-alive did not reach the database. Check the Supabase project status."
+          exit 1

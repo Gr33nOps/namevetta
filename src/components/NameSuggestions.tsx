@@ -63,9 +63,12 @@ export function NameSuggestions({
           // Five is what the row can show. Asking for exactly that many stops
           // the run as soon as it has them instead of screening the full batch.
           stopAfterSurvivors: WANTED,
+          // The seed carries most of the meaning here, and the generator is
+          // told to stay close to it. With no description of their own, say
+          // plainly what the person wants: the same idea under a free name.
           description:
             description ??
-            `Alternative ${CATEGORY_LABELS[category]} names inspired by ${seed}`,
+            `A ${CATEGORY_LABELS[category]} name close in meaning, imagery and feel to ${seed}, which is already taken`,
         }),
       })
     } catch {

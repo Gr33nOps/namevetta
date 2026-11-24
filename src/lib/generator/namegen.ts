@@ -168,6 +168,46 @@ async function stage(
   })
   return output
 }
+/**
+ * What the seed name means, stated to the model at every stage.
+ *
+ * The seed used to travel in the brief as a bare `seed` field with no word
+ * about what it was for. The prompts around it push hard for fresh, original
+ * directions, so the model read the seed as one more thing to move away from,
+ * and "Suggest alternatives" under a taken name returned names with no
+ * connection to it. The seed is the clearest signal of what the person wants,
+ * so each stage now says so, and the critique scores a name with no visible
+ * link to it below the relevance bar, which drops it.
+ */
+export function seedGuidance(
+  seed: string | undefined,
+  stage: 'analyze' | 'explore' | 'critique',
+): string {
+  if (seed === undefined || seed.trim() === '') return ''
+  const quoted = JSON.stringify(seed.trim())
+  if (stage === 'analyze')
+    return `
+SEED NAME ${quoted}: a name the user already likes, and it is taken. It is the
+strongest signal of what they want. Work out what its parts mean, which words and
+images it evokes, and its sound, tone, length and construction. Build concepts,
+vocabulary and territories around the seed's own meaning and feel first, then the
+idea. Do not drift into themes the seed does not suggest.`
+  if (stage === 'explore')
+    return `
+SEED NAME ${quoted}: every name must read as a clear alternative to it. Someone
+who liked the seed should see the connection at once. Stay with its meaning,
+imagery, tone, rhythm and length. Good moves: a synonym or close metaphor for the
+seed's core idea, the seed's key word in a new natural word or compound, a sibling
+image from the same world, a translation or older form of its key word. Never
+return the seed itself, the seed with a letter or two changed, or the seed plus a
+generic prefix or suffix: those collide with the taken name. A name with no
+visible link to the seed is wrong even if it fits the idea.`
+  return `
+SEED NAME ${quoted}: relevance means a clear link to the seed (its meaning,
+imagery, key word or sound) as well as to the brief. Score relevance 6 or lower
+for any name with no visible connection to the seed, and reject near-copies of it.`
+}
+
 export function sanitiseCandidates(
   raw: readonly unknown[],
   seed: string | undefined,
@@ -283,6 +323,14 @@ function genericConstruction(name: string, brief: string): boolean {
     ),
   )
 }
+/**
+ * A respelling or "seed plus a word" of a taken name collides with it, so it can
+ * never be the alternative someone asked for. Related is the goal; the same
+ * name in a new spelling is not.
+ */
+export function nearCopyOfSeed(name: string, seed: string | undefined): boolean {
+  return seed !== undefined && seed.trim() !== '' && sameFamily(name, seed)
+}
 interface EditedName {
   name: string
   score: number
@@ -354,6 +402,7 @@ async function review(
   analysis: NamingAnalysis | undefined,
   options: NamingOptions,
   feedback: RejectedName[] = [],
+  seed?: string,
 ): Promise<EditedName[]> {
   const edited: EditedName[] = []
   for (let offset = 0; offset < names.length; offset += 60) {
@@ -377,7 +426,7 @@ Return JSON with a reviews array. Each row has exactly FOUR elements:
 3. Territory index (integer).
 4. Keep (boolean).
 Do not flatten the scores into the row. Use supplied candidate IDs and analysis
-territory indices. Omit rejected names. Never invent names. No explanations.`,
+territory indices. Omit rejected names. Never invent names. No explanations.${seedGuidance(seed, 'critique')}`,
       {
         stage: 'critique',
         brief,
@@ -486,7 +535,7 @@ branding phrases. Include everyday actions, objects and feelings.
 Do not narrow a broad idea to a single feature. Keep the entire analysis under 160 words.
 Do not invent unmentioned features. Avoid generic strategy jargon. Return concise values:
 {"purpose":"...","audience":"...","concepts":["..."],"emotions":["..."],
-"vocabulary":["..."],"territories":["..."]}. No names yet.`,
+"vocabulary":["..."],"territories":["..."]}. No names yet.${seedGuidance(seed, 'analyze')}`,
             { stage: 'analyze', brief },
             0.4,
             options,
@@ -522,7 +571,7 @@ Use normal capitalization, never CamelCase. Each name needs its own idea.
 Avoid random noun pairs, stock tech terms and decorated keyword suffixes.
 Do not turn analysis territory labels into names. Excluded names and prior
 screening failures require fresh directions, not minor variations.
-Return {"names":["..."]}. No rationales or availability claims.`,
+Return {"names":["..."]}. No rationales or availability claims.${seedGuidance(seed, 'explore')}`,
           {
             stage: 'explore',
             brief,
@@ -546,6 +595,7 @@ Return {"names":["..."]}. No rationales or availability claims.`,
       for (const name of filterQuality(batch).kept) {
         if (
           genericConstruction(name, description ?? '') ||
+          nearCopyOfSeed(name, seed) ||
           seen.some((prior) => sameFamily(name, prior))
         )
           continue
@@ -559,7 +609,7 @@ Return {"names":["..."]}. No rationales or availability claims.`,
     }
     const rejected: RejectedName[] = []
     const prepared = options.prepareCandidates ? await options.prepareCandidates(pool) : pool
-    const edited = await review(prepared, brief, analysis, options, rejected)
+    const edited = await review(prepared, brief, analysis, options, rejected, seed)
     // A weak pool needs new ideas, not lower scores or unchecked padding.
     if (
       seen.length - (options.exclude?.length ?? 0) >= 20 &&
@@ -577,7 +627,7 @@ idiomatic phrases. Include meaningful, uncommon natural compounds and clear
 blends rather than a list of dictionary nouns. Avoid literal feature labels,
 arbitrary noun pairs, trendy suffixes and obscure words. Each name must be easy
 to say and have an immediate connection to this idea. Do not relax standards or
-claim availability. Return {"names":["..."]}.`,
+claim availability. Return {"names":["..."]}.${seedGuidance(seed, 'explore')}`,
             {
               stage: 'refine',
               brief,
@@ -595,11 +645,12 @@ claim availability. Return {"names":["..."]}.`,
           ).kept.filter(
             (name) =>
               !genericConstruction(name, description ?? '') &&
+              !nearCopyOfSeed(name, seed) &&
               !seen.some((prior) => sameFamily(name, prior)),
           )
           const preparedFresh = options.prepareCandidates ? await options.prepareCandidates(fresh) : fresh
           if (preparedFresh.length)
-            edited.push(...(await review(preparedFresh, brief, analysis, options)))
+            edited.push(...(await review(preparedFresh, brief, analysis, options, [], seed)))
         }
       } catch (cause) {
         options.signal?.throwIfAborted()

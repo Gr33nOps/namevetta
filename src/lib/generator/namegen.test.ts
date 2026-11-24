@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { LLMUnavailableError } from '@/lib/providers/llm'
 const complete=vi.hoisted(()=>vi.fn())
 vi.mock('@/lib/providers/fallback',()=>({completeWithFallback:complete}))
-import { generateNames, sanitiseCandidates, filterQuality, rankByQuality, curateNames } from './namegen'
+import { generateNames, sanitiseCandidates, filterQuality, rankByQuality, curateNames, seedGuidance, nearCopyOfSeed } from './namegen'
 const reply=(value:unknown)=>({text:JSON.stringify(value),model:'test',promptTokens:1,completionTokens:1})
 const analysis={purpose:'Build something',audience:'People',concepts:['ritual','memory'],emotions:['delight'],vocabulary:['shelf','story'],territories:['memory','collection','journey','ritual','craft','place']}
 beforeEach(()=>{complete.mockReset()})
@@ -126,4 +126,43 @@ it.each(['no_api_key','budget_exhausted','rate_limited','timeout'] as const)('re
 it('does not call a provider after cancellation',async()=>{
   await generateNames('Website','an idea',undefined,{signal:AbortSignal.abort()})
   expect(complete).not.toHaveBeenCalled()
+})
+
+describe('seed name guidance', () => {
+  it('adds nothing when there is no seed', () => {
+    expect(seedGuidance(undefined, 'explore')).toBe('')
+    expect(seedGuidance('  ', 'critique')).toBe('')
+  })
+
+  it('tells every stage to stay close to the seed', () => {
+    for (const stage of ['analyze', 'explore', 'critique'] as const) {
+      expect(seedGuidance('Lumen', stage)).toContain('"Lumen"')
+    }
+    expect(seedGuidance('Lumen', 'critique')).toMatch(/relevance 6 or lower/)
+  })
+
+  it('treats respellings and seed-plus-a-word as copies, but not related names', () => {
+    expect(nearCopyOfSeed('Lumenn', 'Lumen')).toBe(true)
+    expect(nearCopyOfSeed('Lumen Labs', 'Lumen')).toBe(true)
+    expect(nearCopyOfSeed('Lantern', 'Lumen')).toBe(false)
+    expect(nearCopyOfSeed('Lantern', undefined)).toBe(false)
+  })
+
+  it('puts the seed rules into the prompts and drops near-copies before review', async () => {
+    const prompts: string[] = []
+    complete.mockImplementation(async (request: { system: string; user: string }) => {
+      prompts.push(request.system)
+      const stage = JSON.parse(request.user).stage
+      if (stage === 'analyze') return reply(analysis)
+      if (stage === 'explore') return reply({ names: ['Lumenn', 'Lantern Lane', 'Glowmark'] })
+      return reply({ reviews: [] })
+    })
+    await generateNames('SaaS', 'A reading light app', 'Lumen')
+    expect(prompts.every((system) => system.includes('SEED NAME "Lumen"'))).toBe(true)
+    const critique = complete.mock.calls
+      .map(([request]) => JSON.parse((request as { user: string }).user))
+      .find((input) => input.stage === 'critique')
+    const reviewed = critique.candidates.map((c: { name: string }) => c.name)
+    expect(reviewed).not.toContain('Lumenn')
+  })
 })
