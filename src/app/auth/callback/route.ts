@@ -1,13 +1,9 @@
 import { NextResponse } from 'next/server'
 import { sessionClient } from '@/lib/db/auth'
 import { isDatabaseConfigured } from '@/lib/db/client'
+import { safeNext } from '@/lib/safeNext'
 
 export const dynamic = 'force-dynamic'
-
-function safeNext(value: string | null): string {
-  if (value === null || !value.startsWith('/') || value.startsWith('//')) return '/history'
-  return value
-}
 
 /** Exchange Supabase's one-time PKCE code for a cookie-backed session. */
 export async function GET(request: Request): Promise<Response> {

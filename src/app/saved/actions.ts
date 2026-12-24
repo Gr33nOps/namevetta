@@ -1,9 +1,16 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import type { Category } from '@/lib/core/scan'
+import { z } from 'zod'
+import { CandidateNameSchema, CategorySchema, type Category } from '@/lib/core/scan'
 import { currentUser } from '@/lib/db/auth'
 import { saveName, unsaveName } from '@/lib/db/history'
+
+const SaveSchema = z.object({
+  name: CandidateNameSchema,
+  category: CategorySchema,
+  note: z.string().max(500).optional(),
+})
 
 /**
  * Saved names require an account.
@@ -16,12 +23,15 @@ export async function addSavedName(
   name: string,
   category: Category,
   note?: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; needsAccount?: boolean }> {
   const user = await currentUser()
   if (user === undefined) {
-    return { ok: false, error: 'Sign in to save names.' }
+    return { ok: false, needsAccount: true, error: 'Sign in to save names.' }
   }
-  const ok = await saveName(user.id, name, category, note)
+  // A server action is a public endpoint: its types are not enforced on the wire.
+  const parsed = SaveSchema.safeParse({ name, category, note })
+  if (!parsed.success) return { ok: false, error: 'That name could not be saved.' }
+  const ok = await saveName(user.id, parsed.data.name, parsed.data.category, parsed.data.note)
   if (ok) revalidatePath('/saved')
   return ok ? { ok } : { ok, error: 'That name could not be saved.' }
 }

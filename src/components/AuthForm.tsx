@@ -30,8 +30,11 @@ function EyeIcon({ open }: { open: boolean }) {
 }
 
 export function AuthForm({
+  next,
   turnstileSiteKey,
 }: {
+  /** Page to return to afterwards. Already checked to be one of ours. */
+  next: string
   turnstileSiteKey?: string
 }) {
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin')
@@ -107,7 +110,7 @@ export function AuthForm({
     const { error } = await browserClient().auth.signInWithOAuth({
       provider,
       options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=/history`,
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
       },
     })
 
@@ -157,6 +160,7 @@ export function AuthForm({
       {oauthError ? <p role="alert" className="mb-4 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">{oauthError}</p> : null}
       <div className="mb-5 flex items-center gap-3 text-xs text-faint"><span className="h-px flex-1 bg-line" /><span>or use email</span><span className="h-px flex-1 bg-line" /></div>
       <form action={isSignIn ? signInAction : signUpAction} className="space-y-4">
+        <input type="hidden" name="next" value={next} />
         <div>
           <label htmlFor="email" className="mb-1.5 block text-sm font-medium">
             Email

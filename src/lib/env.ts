@@ -53,6 +53,15 @@ const EnvSchema = z.object({
   GEMINI_API_KEY: optionalSecret,
   GEMINI_MODEL: z.string().trim().regex(/^[a-zA-Z0-9.-]+$/).default('gemini-3.8-flash'),
   /**
+   * Takes over within seconds when the main Gemini model is slow or overloaded.
+   * A comma-separated list, tried in order: each model has its own free quota.
+   */
+  GEMINI_FAST_MODEL: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9.-]+(,[a-zA-Z0-9.-]+)*$/)
+    .default('gemini-3.5-flash-lite,gemini-3.1-flash-lite'),
+  /**
    * Sentry — server-side error tracking. Optional, free tier, no card.
    * Its client counterpart, `NEXT_PUBLIC_SENTRY_DSN`, is read directly in
    * `instrumentation-client.ts` for the same reason the Turnstile site key

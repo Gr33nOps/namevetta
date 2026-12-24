@@ -115,8 +115,8 @@ export const CompareRequestSchema = z.object({
 export type CompareRequest = z.infer<typeof CompareRequestSchema>
 
 /**
- * The name generator (§12): generate a small pool, auto Quick Check, and
- * return the top 5. No `scanType` — every generated candidate is
+ * The name generator (§12): generate a pool, auto Quick Check, and return
+ * four. No `scanType` — every generated candidate is
  * researched with a Quick Check, never Deep, since researching many names
  * to Deep-Check depth in one request is neither fast nor within any
  * reasonable free-tier budget.

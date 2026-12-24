@@ -58,7 +58,12 @@ export async function createScan(
  * survive a closed tab: the client can reconnect and read current state rather
  * than restarting the scan.
  */
-export async function saveSourceResult(scanId: string, result: SourceResult): Promise<void> {
+export async function saveSourceResult(
+  scanId: string,
+  result: SourceResult,
+  /** A retry replaces an earlier answer, whose evidence must not linger. */
+  replace = false,
+): Promise<void> {
   if (!isDatabaseConfigured()) return
   const db = serviceClient()
 
@@ -85,6 +90,13 @@ export async function saveSourceResult(scanId: string, result: SourceResult): Pr
 
   if (error !== null || data === null) return
   const resultId = (data as { id: number }).id
+
+  if (replace) {
+    await Promise.all([
+      db.from('source_evidence').delete().eq('source_result_id', resultId),
+      db.from('similar_matches').delete().eq('source_result_id', resultId),
+    ])
+  }
 
   if (result.evidence.length > 0) {
     await db.from('source_evidence').insert(

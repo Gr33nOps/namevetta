@@ -1,70 +1,90 @@
-import { beforeEach, expect, it, vi } from 'vitest'
-vi.mock('./gemini', () => ({ geminiProvider: { complete: vi.fn() } }))
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+vi.mock('./gemini', () => ({ geminiProvider: { complete: vi.fn() }, completeWithFastGemini: vi.fn() }))
 vi.mock('./groq', () => ({ groqProvider: { complete: vi.fn() } }))
-import { geminiProvider } from './gemini'
+import { completeWithFastGemini, geminiProvider } from './gemini'
 import { groqProvider } from './groq'
-import { completeWithFallback } from './fallback'
-import { LLMUnavailableError } from './llm'
+import { completeWithFallback, resetProviderCooldown } from './fallback'
+import { LLMUnavailableError, type LLMRequest, type LLMResult } from './llm'
+
 const request = { system: 's', user: 'u' }
-it('preserves the backup rate limit so retries wait for capacity', async () => {
-  vi.mocked(geminiProvider.complete).mockRejectedValue(new LLMUnavailableError('provider_error', 'Unavailable'))
-  const limited = new LLMUnavailableError('rate_limited', 'Wait')
-  vi.mocked(groqProvider.complete).mockRejectedValue(limited)
+const main = vi.mocked(geminiProvider.complete)
+const fast = vi.mocked(completeWithFastGemini)
+const groq = vi.mocked(groqProvider.complete)
+const answer = (text: string): LLMResult => ({ text, model: text, promptTokens: 1, completionTokens: 1 })
+const down = (reason: LLMUnavailableError['reason'] = 'provider_error') => new LLMUnavailableError(reason, 'down')
+const hang = (seen?: (signal: AbortSignal) => void) => (r: LLMRequest) =>
+  new Promise<LLMResult>((_, reject) => {
+    seen?.(r.signal!)
+    r.signal!.addEventListener('abort', () => reject(new Error('aborted')))
+  })
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  resetProviderCooldown()
+  vi.useFakeTimers()
+})
+afterEach(() => vi.useRealTimers())
+
+it('keeps Gemini primary', async () => {
+  main.mockResolvedValue(answer('main'))
+  expect((await completeWithFallback(request)).text).toBe('main')
+  expect(fast).not.toHaveBeenCalled()
+  expect(groq).not.toHaveBeenCalled()
+})
+
+it('asks the next provider at once when one fails', async () => {
+  main.mockRejectedValue(down())
+  fast.mockRejectedValue(down())
+  groq.mockResolvedValue(answer('groq'))
+  expect((await completeWithFallback(request)).text).toBe('groq')
+})
+
+it('starts a backup beside a slow primary, takes the first answer and cancels the loser', async () => {
+  let primarySignal: AbortSignal | undefined
+  main.mockImplementation(hang((signal) => { primarySignal = signal }))
+  fast.mockResolvedValue(answer('fast'))
+  const pending = completeWithFallback(request)
+  await vi.advanceTimersByTimeAsync(4_999)
+  expect(fast).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect((await pending).text).toBe('fast')
+  expect(primarySignal!.aborted).toBe(true)
+})
+
+it('leaves a failed primary alone for five minutes, then returns to it', async () => {
+  main.mockRejectedValueOnce(down()).mockResolvedValue(answer('main'))
+  fast.mockResolvedValue(answer('fast'))
+  await completeWithFallback(request)
+  expect((await completeWithFallback(request)).text).toBe('fast')
+  expect(main).toHaveBeenCalledTimes(1)
+  vi.advanceTimersByTime(5 * 60_000 + 1)
+  expect((await completeWithFallback(request)).text).toBe('main')
+})
+
+it('still tries a paused primary when both backups are down', async () => {
+  main.mockRejectedValueOnce(down()).mockResolvedValue(answer('main'))
+  fast.mockResolvedValueOnce(answer('fast')).mockRejectedValue(down())
+  groq.mockRejectedValue(down())
+  await completeWithFallback(request)
+  expect((await completeWithFallback(request)).text).toBe('main')
+})
+
+it('reports a rate limit over other failures, because it says how long to wait', async () => {
+  const limited = down('rate_limited')
+  main.mockRejectedValue(down())
+  fast.mockRejectedValue(down('no_api_key'))
+  groq.mockRejectedValue(limited)
   await expect(completeWithFallback(request)).rejects.toBe(limited)
 })
-beforeEach(() => vi.resetAllMocks())
-it('keeps Gemini primary', async () => {
-  vi.mocked(geminiProvider.complete).mockResolvedValue({ text: 'ok', model: 'gemini-3.8-flash', promptTokens: 1, completionTokens: 1 })
-  expect((await completeWithFallback(request)).model).toBe('gemini-3.8-flash')
-  expect(groqProvider.complete).not.toHaveBeenCalled()
+
+it('gives up when nobody ever answers', async () => {
+  for (const provider of [main, fast, groq]) provider.mockImplementation(() => new Promise(() => {}))
+  const pending = expect(completeWithFallback(request)).rejects.toMatchObject({ reason: 'timeout' })
+  await vi.advanceTimersByTimeAsync(40_000)
+  await pending
 })
-it('uses Groq when Gemini fails', async () => {
-  vi.mocked(geminiProvider.complete).mockRejectedValue(new Error('outage'))
-  vi.mocked(groqProvider.complete).mockResolvedValue({ text: 'ok', model: 'qwen/qwen3.8-27b', promptTokens: 1, completionTokens: 1 })
-  expect((await completeWithFallback(request)).model).toBe('qwen/qwen3.8-27b')
-})
-it('does not start fallback after cancellation', async () => {
+
+it('asks nobody after cancellation', async () => {
   await expect(completeWithFallback({ ...request, signal: AbortSignal.abort() })).rejects.toBeDefined()
-  expect(geminiProvider.complete).not.toHaveBeenCalled()
-  expect(groqProvider.complete).not.toHaveBeenCalled()
-})
-
-
-it('does not retry a failed primary on every stage of the same run', async () => {
-  const signal = new AbortController().signal
-  vi.mocked(geminiProvider.complete).mockRejectedValue(new LLMUnavailableError('timeout', 'Slow primary'))
-  vi.mocked(groqProvider.complete).mockResolvedValue({ text: 'backup', model: 'groq', promptTokens: 1, completionTokens: 1 })
-  expect((await completeWithFallback({ ...request, signal })).text).toBe('backup')
-  expect((await completeWithFallback({ ...request, signal })).text).toBe('backup')
-  expect(geminiProvider.complete).toHaveBeenCalledTimes(1)
-})
-
-it('returns to Gemini once the backup cooldown expires', async () => {
-  vi.useFakeTimers()
-  try {
-    const signal = new AbortController().signal
-    vi.mocked(geminiProvider.complete).mockRejectedValueOnce(new LLMUnavailableError('timeout', 'Slow primary'))
-      .mockResolvedValue({ text: 'gemini', model: 'gemini', promptTokens: 1, completionTokens: 1 })
-    vi.mocked(groqProvider.complete).mockResolvedValue({ text: 'backup', model: 'groq', promptTokens: 1, completionTokens: 1 })
-    await completeWithFallback({ ...request, signal })
-    vi.advanceTimersByTime(61_000)
-    expect((await completeWithFallback({ ...request, signal })).text).toBe('gemini')
-  } finally { vi.useRealTimers() }
-})
-
-it('retries a quick Gemini failure once before using Groq', async () => {
-  vi.mocked(geminiProvider.complete).mockRejectedValueOnce(new LLMUnavailableError('provider_error', 'High demand'))
-    .mockResolvedValue({ text: 'gemini', model: 'gemini', promptTokens: 1, completionTokens: 1 })
-  expect((await completeWithFallback(request)).text).toBe('gemini')
-  expect(groqProvider.complete).not.toHaveBeenCalled()
-})
-
-it('tries the primary again if the working backup becomes unavailable', async () => {
-  const signal = new AbortController().signal
-  vi.mocked(geminiProvider.complete).mockRejectedValueOnce(new LLMUnavailableError('timeout', 'Slow primary'))
-    .mockResolvedValue({ text: 'recovered', model: 'gemini', promptTokens: 1, completionTokens: 1 })
-  vi.mocked(groqProvider.complete).mockResolvedValueOnce({ text: 'backup', model: 'groq', promptTokens: 1, completionTokens: 1 })
-    .mockRejectedValue(new LLMUnavailableError('rate_limited', 'Busy'))
-  await completeWithFallback({ ...request, signal })
-  expect((await completeWithFallback({ ...request, signal })).text).toBe('recovered')
+  expect(main).not.toHaveBeenCalled()
 })

@@ -1,47 +1,73 @@
 # Naming generation
 
-The generator uses Gemini 3.8 Flash (`gemini-3.8-flash`) first, with Groq GPT-OSS 120B (`openai/gpt-oss-120b`) as its fallback when Gemini is unavailable. The naming framework supplied on September 8 informs its brief analysis, distinct semantic territories, construction variety, pronunciation/spelling rehearsal, negative-association vetoes and weighted creative review. Creative judgments are not presented as measured user research.
+What happens between a brief and four names. The code is in `src/lib/generator`:
+`namegen.ts` writes and picks names, `shortlist.ts` checks them.
 
-The runtime now materializes its brief analysis, explores three sets of twenty
-candidates concurrently, critiques the combined pool, and uses rejected-name feedback for one
-optional twenty-candidate refinement. Contextual editorial ranking survives the
-availability step. See [the engineering audit](NAMING_PIPELINE_AUDIT.md) for
-prompts, parameters, root causes, validation and remaining constraints.
+## The order
 
-A run requests a broad pool, applies the existing famous-name, structural-quality and near-duplicate filters, and asks the same model for a separate editorial review. That review selects only names from the original pool and can reject all of them. It assesses meaning and fit, not availability. Before editorial review, the pipeline probes the hidden pool for unregistered .com domains (four lookups at a time, bounded to twenty seconds). Domain results warm the lookup cache; they do not remove candidates before editorial review. A natural name can still work with a different extension. Four strong survivors proceed straight to full screening; optional refinement no longer delays them just to seek eight. Known domain responses are reused. Full screening checks the exact .com first, then category-appropriate alternative extensions with RDAP before spending a full Quick Check. Only explicit no-registration responses qualify. Unknown lookups do not qualify. Full checks must have at least 50% evidence coverage, a research score of at least 65, no category-relevant scoring caps. Secondary conflicts, such as an occupied social handle for an app, remain visible and affect the weighted score without automatically discarding the candidate. A free alternative domain does not clear a direct product-name conflict on a primary surface. If exact-name extensions are occupied, verified get/try domain variants can be offered without changing the brand name. A later registered .com result rejects a candidate only when that is its selected domain. Alternative domains are shown with the matching .com status.
+1. **Explore.** Four requests run in parallel, one per style: two-word brands,
+   natural endings (Ravelry, Basecamp), one-word compounds, fused roots. Each
+   first lists sixteen concrete things from the customer's world, then builds up
+   to 26 names on them. Once two styles have answered, the rest get five seconds.
+2. **Filter.** No model involved: famous names, near-duplicates, template endings,
+   feature words (tracker, queue, log), names over 16 letters, and copies of the starting name.
+3. **Look up every .com.** Only an explicit "not registered" from the registry
+   passes. An unanswered lookup is not a free name.
+4. **Judge.** One request grades what is left strong, good or weak and says in one
+   line why each name fits. Weak ones are dropped. Repeated styles and word parts
+   are pushed down the list so the four names don't look alike.
+5. **Check.** Six names at a time get a Quick Check plus five company registers
+   (Wikidata, GLEIF, Companies House, EDGAR, the French register).
+   A check stops as soon as a name is known to be taken. If the judge passed fewer
+   than nine names, the next round is written while this one is being checked.
 
-Names rejected by availability checks are excluded from replacement rounds, and the reasons are passed into the runtime brief to guide new directions. A completed result contains exactly four candidates. The process is bounded to four generation/editorial rounds, twenty-four full checks (four at a time) and 260 seconds; it returns a clearly labelled partial shortlist when some names pass, or an error when none pass, instead of adding unverified names. Comparison elsewhere remains limited to five names. One generator request still uses one generation quota unit.
+Looking up domains before choosing favourites is the important part. The first
+version chose first, and always chose names somebody owned: obvious names are the
+easiest to like and the first to be registered.
 
-RDAP establishes registration-record status, not a purchase guarantee. Registrar confirmation, professional trademark clearance, native-speaker review and real-user recall/spelling tests remain separate. The model must not pretend those activities happened. No domains or accounts are purchased by this flow.
+## What gets a name rejected
 
-Provider retries stay within the failed stage instead of restarting completed rounds.
-Gemini daily-request quota failures are distinguished from short rate limits;
-tokens remaining do not imply requests remaining. Transient retries honor the
-provider's retry delay. Groq uses a stage-specific answer reservation plus 512 reasoning tokens with low reasoning effort (at most 1,500 total). This model accepted a 1,500-token reservation in a live account probe, unlike the constrained Qwen configuration. Gemini retains its thinking allowance.
+- The exact .com is registered. Another extension, or a `get` prefix, does not
+  rescue it.
+- An exact match anywhere a company or product would be: registries, app stores,
+  code hosts, company registers, LinkedIn.
+- An exact match on three or more personal-handle sites (Flickr, Vimeo, Linktree
+  and similar). One or two hold the name in reserve. It is used only when fewer
+  than four names are completely clear, and the card says which site.
+- A capped score, a score under 70, or coverage under 50%.
+- A web search that finds a site using the name. This has its own allowance of
+  300 searches a month, so it can't use up Deep Research's.
 
+A run makes up to three rounds and 30 full checks within 90 seconds. It returns
+four names, or fewer with a message saying so. It never fills the list with names
+that failed.
 
-## Naming and navigation updates
+## Names like this one
 
-The three exploration directions cover simple/short/real-word-inspired names,
-creative/playful/descriptive names, and pronounceable inventions. Editorial
-ordering discounts repeated naming shapes as well as repeated semantic territories.
-A 7/10 editorial rating means usable: the weighted threshold is 70, with relevance,
-pronunciation and spelling each at least 7 and every dimension at least 6. Missing
-scores and explicit editorial vetoes still reject a name.
+"Suggest alternatives" on a result sends the searched name as the seed. The styles
+stay the same, but the list of concrete things comes from the seed's own meaning,
+and anything containing the seed is dropped.
 
-If a primary provider fails and the fallback works, the same run uses that fallback
-for later stages. It tries the primary again if the fallback fails; a new run starts
-with the primary. This avoids repeating the same timeout on every naming stage.
+## Providers
+
+`GEMINI_MODEL` is asked first. If it hasn't answered in five seconds, or fails,
+`GEMINI_FAST_MODEL` starts beside it, then Groq. The first answer wins and the
+others are cancelled. A main model that fails or loses is asked last for the next
+five minutes.
+
+## Limits
+
+No registration found is not a purchase guarantee, and a domain can go at any
+time. Trademarks, native-speaker checks and recall tests are not part of this.
+
+Live checks, which use real quota:
+
+```powershell
+$env:NAMING_LIVE_CHECK=1; npx vitest run src/lib/generator/shortlist.live.test.ts
+```
+
+## State
 
 Search and generation state live in the root layout's ResearchSession provider.
-Leaving a route unsubscribes its UI without aborting the request. Inputs, progress,
-errors, reports and shortlists survive in-app navigation. Search links return to
-the latest live scan. Each complete search context has its own state and one request
-per attempt, including in React Strict Mode. Explicit generation cancellation still
-aborts the request. This is tab-memory state, not persistence across reloads or tab
-closure, and it is never shared through a server singleton.
-
-Scoring version 5 limits global caps to primary category groups (weight at least
-20%) and strong same-industry web collisions. Mobile app-store weights total 60%;
-social identity is 6%. All exact conflicts still appear in the evidence, including
-zero-weight sources. Coverage continues to report checks that could not be verified.
+Leaving a route does not abort the request, so progress and results survive in-app
+navigation. They don't survive a reload.

@@ -8,6 +8,7 @@ import type { SavedName } from '@/lib/db/history'
 
 export function SavedList({ names }: { names: SavedName[] }) {
   const [removed, setRemoved] = useState<Set<string>>(new Set())
+  const [failed, setFailed] = useState<string | undefined>()
   const [pending, startTransition] = useTransition()
 
   const visible = names.filter((n) => !removed.has(n.id))
@@ -48,7 +49,7 @@ export function SavedList({ names }: { names: SavedName[] }) {
 
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              href={`/scan?name=${encodeURIComponent(n.name)}&category=${n.category}&type=quick`}
+              href={`/n/${encodeURIComponent(n.name)}?as=${n.category}`}
               className="btn-secondary px-3 py-2 text-xs"
             >
               Research again
@@ -58,7 +59,8 @@ export function SavedList({ names }: { names: SavedName[] }) {
               disabled={pending}
               onClick={() =>
                 startTransition(async () => {
-                  const result = await removeSavedName(n.id)
+                  const result = await removeSavedName(n.id).catch(() => ({ ok: false }))
+                  setFailed(result.ok ? undefined : n.id)
                   if (result.ok) setRemoved((prev) => new Set(prev).add(n.id))
                 })
               }
@@ -67,6 +69,7 @@ export function SavedList({ names }: { names: SavedName[] }) {
               Remove
             </button>
           </div>
+          {failed === n.id ? <p role="alert" className="basis-full text-xs text-danger">Couldn&rsquo;t remove it. Try again.</p> : null}
         </li>
       ))}
     </ul>

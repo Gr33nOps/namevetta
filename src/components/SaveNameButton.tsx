@@ -22,11 +22,12 @@ export function SaveNameButton({
   const [pending, startTransition] = useTransition()
   const [saved, setSaved] = useState(false)
   const [needsAccount, setNeedsAccount] = useState(false)
+  const [error, setError] = useState<string | undefined>()
 
   if (needsAccount) {
     return (
       <Link
-        href="/auth"
+        href={`/auth?next=${encodeURIComponent(`/n/${encodeURIComponent(name)}?as=${category}`)}`}
         className="btn-secondary rounded-xl border-accent-border bg-accent-soft px-3.5 py-2 text-[13.5px] text-accent-ink"
       >
         Sign in to save
@@ -35,19 +36,24 @@ export function SaveNameButton({
   }
 
   return (
+    <>
     <button
       type="button"
       disabled={pending || saved}
       onClick={() =>
         startTransition(async () => {
-          const result = await addSavedName(name, category, note)
-          if (result.ok) setSaved(true)
-          else setNeedsAccount(true)
+          setError(undefined)
+          const result = await addSavedName(name, category, note).catch(() => undefined)
+          if (result?.ok === true) setSaved(true)
+          else if (result?.needsAccount === true) setNeedsAccount(true)
+          else setError(result?.error ?? 'Couldn’t save it. Check your connection and try again.')
         })
       }
       className="btn-secondary rounded-xl px-3.5 py-2 text-[13.5px]"
     >
       {saved ? 'Saved ✓' : pending ? 'Saving…' : 'Save name'}
     </button>
+    {error === undefined ? null : <p role="alert" className="basis-full text-xs text-danger">{error}</p>}
+    </>
   )
 }

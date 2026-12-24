@@ -419,11 +419,14 @@ export function conflictBanner(
 ): string {
   if (conflicts === undefined || conflicts.length === 0) return ''
   const first = conflicts[0] as { source: string; name: string }
-  if (conflicts.length === 1) {
+  // One source can hold several matches: the domain check alone covers a dozen
+  // extensions. Counting matches as sources disagreed with the summary below.
+  const sources = new Set(conflicts.map((conflict) => conflict.source)).size
+  if (sources === 1) {
     const source = Object.values(SOURCE_MANIFEST).find(entry => entry.id === first.source)
     return `“${first.name}” is already used on ${source?.label ?? first.source}.`
   }
-  return `“${first.name}” is already claimed in ${conflicts.length} sources.`
+  return `“${first.name}” is already claimed in ${sources} sources.`
 }
 
 /* -------------------------------------------------------------------------- */

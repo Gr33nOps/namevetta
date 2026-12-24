@@ -1,41 +1,52 @@
 'use client'
 
-import { useRouter } from 'next/navigation'
-import { useState } from 'react'
+import Link from 'next/link'
+import { useEffect, useRef, useState } from 'react'
 import { SparklesIcon } from '@/components/vetta/Icons'
-import type { RankedCandidate } from '@/lib/compare/rank'
-import type { Category } from '@/lib/core/scan'
-import { CATEGORY_LABELS } from '@/lib/core/scan'
+import { CATEGORY_LABELS, MAX_DESCRIPTION_LENGTH, type Category } from '@/lib/core/scan'
+import { requestNames, type FoundName } from '@/lib/generator/client'
 
-/** How many free names the row shows, and so how many the run needs. */
-const WANTED = 5
+type Phase =
+  | { kind: 'idle' }
+  | { kind: 'running'; found: FoundName[]; message: string }
+  | { kind: 'done'; found: FoundName[]; notice?: string }
+  | { kind: 'error'; message: string }
 
-interface Phase {
-  kind: 'idle' | 'inventing' | 'screening' | 'done' | 'error'
-  survivors?: RankedCandidate[]
-  message?: string
-}
+const buttonClass =
+  'rounded-full border border-line px-3 py-1 text-[11px] font-medium text-charcoal-2 transition-colors hover:border-accent-border hover:text-charcoal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
-interface StreamEvent {
-  type: string
-  ranked?: { candidates: RankedCandidate[] }
-  message?: string
+function Names({ found, category }: { found: FoundName[]; category: Category }) {
+  return (
+    <ul className="mt-3 grid gap-2 text-left sm:grid-cols-2">
+      {found.map((entry) => (
+        <li key={entry.name}>
+          <Link
+            href={`/n/${encodeURIComponent(entry.name)}?as=${category}`}
+            className="press block h-full rounded-xl border border-line bg-surface px-3.5 py-3 transition-colors hover:border-accent-border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          >
+            <span className="font-display block break-words text-base font-semibold text-charcoal">{entry.name}</span>
+            {entry.why === undefined ? null : (
+              <span className="mt-0.5 block text-xs leading-relaxed text-charcoal-2">{entry.why}</span>
+            )}
+            <span className="mt-1.5 block break-all text-[11px] text-ok">
+              <span className="font-mono">{entry.domain}</span> has no registration
+            </span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 /**
  * Alternatives to a name that is already taken.
  *
- * The row this replaces held five hard-coded example names, which were useful
- * to nobody who had already typed something of their own. This asks the
- * generator for names in the same spirit as theirs and shows only the ones
- * that survived a real Quick Check, so every chip here is a name the product
- * has actually researched rather than merely invented.
+ * Asks the generator for names that carry the same meaning as the one typed,
+ * and shows only those that came back clear of the same checks a search runs,
+ * as each one passes.
  *
- * It is a button, not something that fires as you type. A run is one AI call
- * plus a full Quick Check per candidate, run one at a time to stay inside the
- * per-source rate limits, and it spends one generation from the daily
- * allowance. Firing that on a keystroke would exhaust the day's budget before
- * anyone finished typing their name.
+ * It is a button, not something that fires as you type: a run spends one
+ * generation from the daily allowance.
  */
 export function NameSuggestions({
   seed,
@@ -46,80 +57,49 @@ export function NameSuggestions({
   category: Category
   description?: string
 }) {
-  const router = useRouter()
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
+  const request = useRef<AbortController | null>(null)
+
+  useEffect(() => () => request.current?.abort(), [])
 
   const run = async (): Promise<void> => {
-    setPhase({ kind: 'inventing' })
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setPhase({ kind: 'running', found: [], message: 'Writing names with a similar meaning.' })
 
-    let response: Response
-    try {
-      response = await fetch('/api/generate', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          category,
-          seed,
-          // Five is what the row can show. Asking for exactly that many stops
-          // the run as soon as it has them instead of screening the full batch.
-          stopAfterSurvivors: WANTED,
-          // The seed carries most of the meaning here, and the generator is
-          // told to stay close to it. With no description of their own, say
-          // plainly what the person wants: the same idea under a free name.
-          description:
-            description ??
-            `A ${CATEGORY_LABELS[category]} name close in meaning, imagery and feel to ${seed}, which is already taken`,
-        }),
-      })
-    } catch {
-      setPhase({ kind: 'error', message: 'Could not reach the server.' })
-      return
-    }
-
-    if (!response.ok || response.body === null) {
-      const body: { error?: string } = await response.json().catch(() => ({}))
-      setPhase({
-        kind: 'error',
-        message: body.error ?? 'Suggestions could not be generated right now.',
-      })
-      return
-    }
-
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-    let buffer = ''
-    try {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += value
-
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-
-        for (const line of lines) {
-          if (line.trim() === '') continue
-          let event: StreamEvent
-          try {
-            event = JSON.parse(line) as StreamEvent
-          } catch {
-            continue
-          }
-
-          if (event.type === 'screening') {
-            setPhase({ kind: 'screening' })
-          } else if (event.type === 'result') {
-            setPhase({
-              kind: 'done',
-              survivors: event.ranked?.candidates ?? [],
-            })
-          } else if (event.type === 'error') {
-            setPhase({ kind: 'error', message: event.message ?? 'Generation failed.' })
-          }
-        }
-      }
-    } catch {
-      setPhase({ kind: 'error', message: 'The connection dropped while generating.' })
-    }
+    const outcome = await requestNames(
+      {
+        category,
+        seed,
+        // With no description of their own, say plainly what the person wants:
+        // the same idea under a free name.
+        description: (
+          description ??
+          `A ${category === 'other' ? '' : `${CATEGORY_LABELS[category]} `}name close in meaning, imagery and feel to ${seed}, which is already taken`
+        ).slice(0, MAX_DESCRIPTION_LENGTH),
+      },
+      {
+        signal: controller.signal,
+        onProgress: ({ found, message }) =>
+          setPhase((current) => ({
+            kind: 'running',
+            found,
+            message: message ?? (current.kind === 'running' ? current.message : ''),
+          })),
+      },
+    )
+    if (outcome.status === 'cancelled') return
+    if (outcome.status === 'error') return setPhase({ kind: 'error', message: outcome.message })
+    setPhase({
+      kind: 'done',
+      found: outcome.ranked.candidates.map((candidate) => ({
+        name: candidate.name,
+        domain: candidate.domain?.name ?? '',
+        ...(candidate.why === undefined ? {} : { why: candidate.why }),
+      })),
+      ...(outcome.status === 'partial' ? { notice: outcome.message } : {}),
+    })
   }
 
   if (phase.kind === 'idle') {
@@ -128,12 +108,8 @@ export function NameSuggestions({
         <span aria-hidden="true">
           <SparklesIcon />
         </span>
-        Need another direction?
-        <button
-          type="button"
-          onClick={() => void run()}
-          className="rounded-full border border-line px-3 py-1 text-[11px] font-medium text-charcoal-2 transition-colors hover:border-accent-border hover:text-charcoal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-        >
+        Name taken?
+        <button type="button" onClick={() => void run()} className={buttonClass}>
           Suggest alternatives
         </button>
         <span>Uses one idea run.</span>
@@ -141,38 +117,31 @@ export function NameSuggestions({
     )
   }
 
-  if (phase.kind === 'inventing' || phase.kind === 'screening') {
+  if (phase.kind === 'running') {
     return (
-      <div
-        aria-live="polite"
-        className="mt-4 flex flex-wrap items-center gap-2 text-xs text-charcoal-2"
-      >
-        <span
-          aria-hidden="true"
-          className="h-3 w-3 animate-spin rounded-full border-2 border-line-strong border-t-accent"
-        />
-        {phase.kind === 'inventing'
-          ? 'Finding alternatives…'
-          : 'Checking the best options…'}
+      <div className="mt-4">
+        <p role="status" className="flex flex-wrap items-center gap-2 text-xs text-charcoal-2">
+          <span
+            aria-hidden="true"
+            className="h-3 w-3 animate-spin rounded-full border-2 border-line-strong border-t-accent motion-reduce:animate-none"
+          />
+          {phase.message}
+        </p>
+        {phase.found.length === 0 ? null : <Names found={phase.found} category={category} />}
       </div>
     )
   }
 
   if (phase.kind === 'error') {
     return (
-      <p role="alert" className="mt-4 text-xs text-danger">
-        {phase.message}
-      </p>
-    )
-  }
-
-  const survivors = phase.survivors ?? []
-
-  if (survivors.length === 0) {
-    return (
-      <p className="mt-4 text-xs text-charcoal-2">
-        No clear alternative this time. Try adding more detail.
-      </p>
+      <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+        <p role="alert" className="text-danger">
+          {phase.message}
+        </p>
+        <button type="button" onClick={() => void run()} className={buttonClass}>
+          Try again
+        </button>
+      </div>
     )
   }
 
@@ -182,23 +151,12 @@ export function NameSuggestions({
         <span aria-hidden="true">
           <SparklesIcon />
         </span>
-        Suggested alternatives. Open one for the full report.
+        {phase.notice ?? `Close to ${seed} in meaning. Open one for the full report.`}
       </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        {survivors.map((candidate) => (
-          <button
-            key={candidate.name}
-            type="button"
-            onClick={() => router.push(`/n/${encodeURIComponent(candidate.name)}`)}
-            className="press inline-flex items-center gap-2 rounded-full border border-ok/35 bg-ok/12 px-3 py-1.5 font-mono text-[12px] text-charcoal transition-colors hover:border-ok focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          >
-            {candidate.name}
-            <span className="text-[11px] font-semibold text-ok tabular-nums">
-              {candidate.score}
-            </span>
-          </button>
-        ))}
-      </div>
+      <Names found={phase.found} category={category} />
+      <button type="button" onClick={() => void run()} className={`${buttonClass} mt-3`}>
+        Suggest more
+      </button>
     </div>
   )
 }

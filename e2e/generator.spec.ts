@@ -9,7 +9,7 @@ test('a name check that ends without a summary offers a retry', async ({ page })
 test('an interrupted generation stream offers recovery instead of spinning forever', async ({ page }) => {
   let requests = 0
   await page.route('**/api/generate', (route) => { requests++; return route.fulfill({
-    contentType: 'application/x-ndjson', body: '{"type":"screening"}\n',
+    contentType: 'application/x-ndjson', body: '{"type":"generating"}\n',
   }) })
   await page.goto('/generate')
   await page.getByLabel('What are you naming?', { exact: true }).fill('A neighbourhood bakery with seasonal bread')
@@ -39,15 +39,16 @@ test('a final result without a trailing newline still completes', async ({ page 
   await expect(page.getByText('Strongest candidate')).toHaveCount(0)
 })
 
-test('alternative domains show the taken com clearly on mobile', async ({page}) => {
-  const candidates = ['Cedar Table','Copper Apron','Sunday Crumb','Orchard Oven'].map(name=>({name,rank:1,score:80,coverage:80,verdict:'promising',groups:[],strengths:[],weaknesses:[],caps:[],domain:{name:name.replaceAll(' ','').toLowerCase()+'.app',checkedAt:new Date().toISOString(),comState:'registered'}}))
+test('each name shows its reason, its .com and any handle already in use, on mobile', async ({page}) => {
+  const candidates = ['Cedar Table','Copper Apron','Sunday Crumb','Orchard Oven'].map((name, index)=>({name,rank:1,score:80,coverage:80,verdict:'promising',groups:[],strengths:[],weaknesses:[],caps:[],why:`Reason for ${name}.`,...(index===0?{takenOn:['Flickr','Vimeo']}:{}),domain:{name:name.replaceAll(' ','').toLowerCase()+'.com',checkedAt:new Date().toISOString(),comState:'no_registration'}}))
   await page.setViewportSize({width:390,height:844})
   await page.route('**/api/generate',route=>route.fulfill({contentType:'application/x-ndjson',body:JSON.stringify({type:'result',ranked:{candidates,winner:null,winnerReason:'',tooCloseToCall:true}})}))
   await page.goto('/generate')
   await page.getByLabel('What are you naming?',{exact:true}).fill('A simple recipe app')
   await page.getByRole('button',{name:'Generate ideas'}).click()
-  await expect(page.getByText('cedartable.app')).toBeVisible()
-  await expect(page.getByText('The matching .com is registered.',{exact:false})).toHaveCount(4)
+  await expect(page.getByText('Reason for Cedar Table.')).toBeVisible()
+  await expect(page.getByText('has no registration')).toHaveCount(4)
+  await expect(page.getByText('Someone already has this handle on Flickr and Vimeo.')).toHaveCount(1)
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
 })
 
@@ -57,7 +58,7 @@ test('an incomplete shortlist cannot appear as a successful generation', async (
   await page.getByLabel('What are you naming?', { exact: true }).fill('An independent bookshop')
   await page.getByRole('button', { name: 'Generate ideas' }).click()
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
-  await expect(page.getByText('This run did not produce four checked names. Please try again.')).toBeVisible()
+  await expect(page.getByText('No names passed the checks this time. Please try again.')).toBeVisible()
 })
 
 test('a checked partial result stays usable and is clearly labelled', async ({page})=>{
@@ -83,7 +84,7 @@ test('loading remains cancellable and respects reduced motion', async ({ page })
     await page.goto('/generate')
     await page.getByLabel('What are you naming?', { exact: true }).fill('An independent bakery making seasonal bread')
     await page.getByRole('button', { name: 'Generate ideas' }).click()
-    await expect(page.getByRole('heading', { name: 'Finding your naming direction' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Writing names for your brief' })).toBeVisible()
     await expect(page.locator('.loading-tile').first()).toHaveCSS('animation-name', 'tile-float')
     await expect(page.locator('.loading-panel')).toHaveCSS('opacity', '1')
     await page.screenshot({ path: 'artifacts/motion-loading.png' })

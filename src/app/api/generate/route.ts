@@ -1,8 +1,9 @@
 /**
  * The name generator endpoint (§12).
  *
- * Generate, reject occupied domains, research survivors, and refill until four
- * names pass. One streamed request consumes one generation quota unit.
+ * Write names, drop the ones with a registered .com, research the rest, and go
+ * again until four pass. One streamed request consumes one generation quota
+ * unit. Names are streamed as they pass, in `progress` events.
  */
 import { GenerateRequestSchema } from '@/lib/core/scan'
 import { currentUser } from '@/lib/db/auth'
@@ -11,7 +12,7 @@ import { identifySubject } from '@/lib/db/identity'
 import { consumeQuota } from '@/lib/db/quota'
 import { generateShortlist } from '@/lib/generator/shortlist'
 
-export const maxDuration = 300
+export const maxDuration = 120
 export const dynamic = 'force-dynamic'
 const API_NO_STORE = 'no-store, no-transform'
 
@@ -78,7 +79,7 @@ export async function POST(req: Request): Promise<Response> {
           category, description, seed,
           signal: AbortSignal.any([abort.signal, req.signal]),
           ...(includeSpecialized ? { includeSpecialized: true } : {}),
-          onProgress: (progress) => { send({ type: 'screening' }); send({ type: 'progress', ...progress }) },
+          onProgress: (progress) => send({ type: 'progress', ...progress }),
         })
         if (outcome.status === 'ready') send({ type: 'result', ranked: outcome.ranked })
         else if (outcome.status === 'partial') send({ type: 'partial', ranked: outcome.ranked, message: outcome.message })

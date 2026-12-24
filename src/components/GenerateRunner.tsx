@@ -8,28 +8,21 @@ import { ResearchProgress } from '@/components/ResearchProgress'
 import {
   GENERATE_DESCRIPTION_REQUIRED,
   GenerateRequestSchema,
-  GENERATED_NAME_COUNT,
   MAX_DESCRIPTION_LENGTH,
   MAX_NAME_LENGTH,
   MIN_GENERATE_DESCRIPTION_LENGTH,
   type Category,
 } from '@/lib/core/scan'
 import type { ComparisonResult } from '@/lib/compare/rank'
+import { requestNames, type NameProgress } from '@/lib/generator/client'
 
 type Phase =
   | { kind: 'setup' }
   | { kind: 'generating' }
-  | { kind: 'screening' }
   | { kind: 'done'; result: ComparisonResult; notice?: string }
   | { kind: 'error'; message: string }
 
-interface StreamEvent {
-  type: string
-  ranked?: ComparisonResult
-  message?: string
-  checked?: number
-  accepted?: number
-}
+const NO_PROGRESS: NameProgress = { checked: 0, found: [] }
 
 export function GenerateRunner({
   guestGenerateLimit,
@@ -45,9 +38,7 @@ export function GenerateRunner({
   const [error, setError] = useSessionState<string | null>('generate:error', null)
   const descriptionRef = useRef<HTMLTextAreaElement>(null)
   const [requestRef] = useSessionState('generate:request', () => ({ current: null as AbortController | null }))
-  const [checked, setChecked] = useSessionState('generate:checked', 0)
-  const [accepted, setAccepted] = useSessionState('generate:accepted', 0)
-  const [progressMessage, setProgressMessage] = useSessionState<string | undefined>('generate:message', undefined)
+  const [progress, setProgress] = useSessionState<NameProgress>('generate:progress', NO_PROGRESS)
   const errorId = useId()
 
   const submit = async (event?: React.FormEvent): Promise<void> => {
@@ -73,79 +64,25 @@ export function GenerateRunner({
       return
     }
     setError(null)
-    setChecked(0)
-    setAccepted(0)
-    setProgressMessage(undefined)
+    setProgress(NO_PROGRESS)
     setPhase({ kind: 'generating' })
     const controller = new AbortController()
     requestRef.current = controller
-    const timeout = setTimeout(() => controller.abort('timeout'), 290_000)
-    let terminal = false
-    try {
-      const response = await fetch('/api/generate', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(parsed.data),
-        signal: controller.signal,
+
+    const outcome = await requestNames(parsed.data, {
+      signal: controller.signal,
+      onProgress: (next) =>
+        setProgress((current) => ({ ...next, message: next.message ?? current.message ?? '' })),
+    })
+    if (requestRef.current === controller) requestRef.current = null
+    if (outcome.status === 'cancelled') return
+    if (outcome.status === 'error') setPhase({ kind: 'error', message: outcome.message })
+    else {
+      setPhase({
+        kind: 'done',
+        result: outcome.ranked,
+        ...(outcome.status === 'partial' ? { notice: outcome.message } : {}),
       })
-      if (controller.signal.aborted) return
-
-      if (!response.ok || response.body === null) {
-        const message = await response
-          .json()
-          .then((b: { error?: string }) => b.error)
-          .catch(() => undefined)
-        if (controller.signal.aborted) return
-        setPhase({ kind: 'error', message: message ?? 'Name generation could not be started.' })
-        return
-      }
-
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-      let buffer = ''
-      const handleLine = (line: string): void => {
-        if (controller.signal.aborted) return
-        if (line.trim() === '' || terminal) return
-        let evt: StreamEvent
-        try { evt = JSON.parse(line) } catch { return }
-        if (evt.type === 'screening') setPhase({ kind: 'screening' })
-        if (evt.type === 'progress' && typeof evt.checked === 'number') setChecked(evt.checked)
-        if (evt.type === 'progress' && typeof evt.accepted === 'number') setAccepted(evt.accepted)
-        if (evt.type === 'progress') setProgressMessage(evt.message)
-        if (evt.type === 'partial' && evt.ranked && evt.ranked.candidates.length>0 && evt.ranked.candidates.length<GENERATED_NAME_COUNT) {
-          terminal=true
-          setPhase({kind:'done',result:evt.ranked,notice:evt.message??'Some names are ready. This run could not complete all four.'})
-        }
-        if (evt.type === 'result' && evt.ranked !== undefined) {
-          terminal = true
-          if (evt.ranked.candidates.length !== GENERATED_NAME_COUNT) {
-            setPhase({ kind: 'error', message: 'This run did not produce four checked names. Please try again.' })
-            return
-          }
-          setPhase({ kind: 'done', result: evt.ranked })
-        } else if (evt.type === 'error') {
-          terminal = true
-          setPhase({ kind: 'error', message: evt.message ?? 'Name generation failed. Please try again.' })
-        }
-      }
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += value
-
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-
-        for (const line of lines) handleLine(line)
-        if (terminal) { await reader.cancel(); break }
-      }
-      handleLine(buffer)
-      if (!terminal && !controller.signal.aborted) setPhase({ kind: 'error', message: 'The connection ended before your names arrived. Please try again.' })
-    } catch {
-      if (controller.signal.aborted && controller.signal.reason !== 'timeout') return
-      if (!terminal) setPhase({ kind: 'error', message: controller.signal.aborted ? 'This run took too long. Please try again with a more specific brief.' : 'The connection dropped. Check your connection and try again.' })
-    } finally {
-      clearTimeout(timeout)
-      if (requestRef.current === controller) requestRef.current = null
     }
   }
 
@@ -158,13 +95,20 @@ export function GenerateRunner({
         {phase.notice ? <div className="panel rounded-xl p-4 text-sm text-charcoal-2" role="status"><p>{phase.notice}</p><button type="button" className="btn-secondary mt-3 rounded-xl px-4 py-2" onClick={()=>void submit()}>Try for more names</button></div> : null}
         <GeneratedNames result={phase.result} category={category} />
 
-        <button
-          type="button"
-          onClick={() => setPhase({ kind: 'setup' })}
-          className="btn-secondary rounded-xl px-4 py-3 text-sm"
-        >
-          Edit your brief
-        </button>
+        <div className="flex flex-wrap gap-3">
+          {phase.notice ? null : (
+            <button type="button" onClick={() => void submit()} className="btn-primary rounded-xl px-4 py-3 text-sm">
+              Generate four more
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setPhase({ kind: 'setup' })}
+            className="btn-secondary rounded-xl px-4 py-3 text-sm"
+          >
+            Edit your brief
+          </button>
+        </div>
       </div>
     )
   }
@@ -186,12 +130,27 @@ export function GenerateRunner({
     )
   }
 
-  if (phase.kind === 'generating' || phase.kind === 'screening') {
+  if (phase.kind === 'generating') {
+    const stage = progress.found.length > 0 || progress.checked > 0 ? 1 : 0
     return (
-      <ResearchProgress title={phase.kind === 'generating' ? 'Finding your naming direction' : 'Checking where the names are used'} detail={phase.kind === 'generating' ? 'Creating and reviewing names that fit your brief.' : 'Checking domains and conflicts. We replace rejected ideas until four pass, within this run.'} status={progressMessage ?? (checked > 0 ? `${accepted} of ${GENERATED_NAME_COUNT} names shortlisted · ${checked} checked` : 'Your brief is saved while we work.')}>
+      <ResearchProgress
+        title={stage === 0 ? 'Writing names for your brief' : 'Checking who already uses them'}
+        detail="Only names with an unregistered .com go through to the full check. This usually takes 20 to 40 seconds."
+        status={progress.message || 'Reading your brief.'}
+      >
         <ol className="loading-stages mx-auto mt-7 grid max-w-md grid-cols-3 gap-2 text-xs text-charcoal-2" aria-label="Generation stages">
-          {['Find ideas', 'Check names', 'Your shortlist'].map((label, index) => <li key={label} aria-current={index === (phase.kind === 'generating' ? 0 : 1) ? 'step' : undefined} className={`border-t-2 pt-3 ${index <= (phase.kind === 'generating' ? 0 : 1) ? 'border-accent text-accent-ink' : 'border-line'}`}>{label}</li>)}
+          {['Find ideas', 'Check names', 'Your shortlist'].map((label, index) => <li key={label} aria-current={index === stage ? 'step' : undefined} className={`border-t-2 pt-3 ${index <= stage ? 'border-accent text-accent-ink' : 'border-line'}`}>{label}</li>)}
         </ol>
+        {progress.found.length === 0 ? null : (
+          <ul className="mx-auto mt-6 grid max-w-xl gap-2 text-left sm:grid-cols-2" aria-label="Names that passed so far">
+            {progress.found.map((entry) => (
+              <li key={entry.name} className="rounded-xl border border-line bg-surface px-3.5 py-3">
+                <span className="font-display block break-words font-semibold text-charcoal">{entry.name}</span>
+                <span className="mt-0.5 block break-all font-mono text-[11px] text-ok">{entry.domain}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <button type="button" className="btn-secondary mt-6 rounded-xl px-4 py-2 text-sm" onClick={() => { requestRef.current?.abort(); setPhase({ kind: 'setup' }) }}>Back to your brief</button>
       </ResearchProgress>
     )
@@ -260,7 +219,7 @@ export function GenerateRunner({
           />
         </div>
         <button type="submit" className="btn-primary mt-6 w-full gap-2 rounded-xl px-5 py-3.5 text-base">Generate ideas <span aria-hidden="true">→</span></button>
-        <p className="mt-3 text-center text-xs leading-relaxed text-charcoal-2">Up to four names, researched for conflicts with domain options checked. A taken .com won&rsquo;t rule out a good name. Confirm registration and trademarks before choosing.</p>
+        <p className="mt-3 text-center text-xs leading-relaxed text-charcoal-2">Four names, each with an unregistered .com and no matching company, app or package found. Trademarks need a separate search.</p>
       </div>
 
       <p className="mt-4 text-center text-xs text-faint">

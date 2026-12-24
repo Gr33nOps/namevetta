@@ -95,12 +95,12 @@ describe('groqProvider', () => {
       })),
     )
 
-    // First call spends ~3100 tokens against a 6000 budget.
+    // First call spends ~3100 tokens against a 7000 budget.
     await groqProvider.complete({ system: 's', user: 'u' })
-    // Second call's own estimate (~3272 tokens for this payload) plus what's
+    // Second call's own estimate (over 5000 tokens for this payload) plus what's
     // already spent comfortably exceeds the budget.
     await expect(
-      groqProvider.complete({ system: 's'.repeat(9000), user: 'u' }),
+      groqProvider.complete({ system: 's'.repeat(15_000), user: 'u' }),
     ).rejects.toMatchObject({ reason: 'rate_limited' })
   })
 
