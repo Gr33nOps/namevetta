@@ -146,8 +146,10 @@ test.describe('social and structured metadata', () => {
     await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.*/)
     expect(await canvas(page)).toBeGreaterThan(230)
 
-    // And the chrome colour follows the page rather than the system.
-    await page.waitForLoadState('networkidle')
+    // And the chrome colour follows the page rather than the system. The toggle
+    // only renders once hydrated. `networkidle` can't stand in for that after a
+    // reload: Next 16.5 leaves duplicate prefetch responses open.
+    await expect(page.getByRole('button', { name: /switch to dark mode/i })).toBeVisible()
     await expect(page.locator('meta[name="theme-color"]')).toHaveCount(1)
     expect(await page.locator('meta[name="theme-color"]').getAttribute('content')).toBe('#f8f9fb')
     await context.close()
