@@ -36,7 +36,7 @@ test.describe('authentication response privacy', () => {
       const cacheControl = response?.headers()['cache-control'] ?? ''
       expect(cacheControl).not.toMatch(/(?:^|,\s*)public\b/)
       expect(cacheControl).not.toContain('s-maxage')
-      expect(cacheControl).toContain('must-revalidate')
+      expect(cacheControl).toContain('no-store')
     })
   }
 
