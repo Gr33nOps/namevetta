@@ -12,29 +12,7 @@ import { manualVerificationCount, panelRows, ROW_FILTERS, type RowFilterId } fro
 import { SourceLogo } from '@/components/SourceLogo'
 import { useSessionState } from '@/components/ResearchSession'
 
-const RECENT_KEY = 'nv-recent'
-const MAX_RECENT = 5
 const COUNTS = sourceCounts()
-
-function readRecent(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_KEY)
-    if (raw === null) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-export function rememberName(name: string): void {
-  try {
-    const next = [name, ...readRecent().filter((n) => n !== name)].slice(0, MAX_RECENT)
-    localStorage.setItem(RECENT_KEY, JSON.stringify(next))
-  } catch {
-    // A browser with storage disabled loses the shortcut, not the product.
-  }
-}
 
 /* -------------------------------------------------------------------------- */
 /* Pieces                                                                     */
@@ -172,7 +150,6 @@ export function VettaPanel({
       inputRef.current?.focus()
       return
     }
-    rememberName(trimmed)
     const query = new URLSearchParams({ as: category })
     if (scanType === 'deep') query.set('deep', '1')
     startTransition(() => router.push(`/n/${encodeURIComponent(trimmed)}?${query.toString()}`))

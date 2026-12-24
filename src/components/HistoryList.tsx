@@ -54,7 +54,7 @@ function sortEntries(entries: HistoryEntry[], sort: SortKey): HistoryEntry[] {
  * unit per click and wrote a duplicate entry while doing it.
  */
 function hrefsFor(entry: HistoryEntry): { viewHref: string; rerunHref: string } {
-  const deep = entry.scanType === 'deep' ? '&deep=1' : ''
+  const deep = `${entry.scanType === 'deep' ? '&deep=1' : ''}${entry.includeSpecialized ? '&broad=1' : ''}`
   const name = encodeURIComponent(entry.name)
   return {
     viewHref: `/n/${name}?as=${entry.category}${deep}&scan=${encodeURIComponent(entry.id)}`,
@@ -90,6 +90,47 @@ function useRowActions(entry: HistoryEntry) {
   }
 
   return { pending, shareUrl, error, removed, onShare, onDelete }
+}
+
+/** Deleting cannot be undone, so the first press only asks. */
+function DeleteButton({ pending, onDelete }: { pending: boolean; onDelete: () => void }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <button
+      type="button"
+      disabled={pending}
+      onClick={() => (asking ? onDelete() : setAsking(true))}
+      onBlur={() => setAsking(false)}
+      className={`rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-50 ${
+        asking ? 'bg-danger-soft font-medium text-danger' : 'text-charcoal-2'
+      }`}
+    >
+      {pending ? 'Working…' : asking ? 'Delete for good?' : 'Delete'}
+    </button>
+  )
+}
+
+function ShareLink({ url }: { url: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  return (
+    <>
+      <code className="flex-1 select-all overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono text-[11px]">
+        {url}
+      </code>
+      <button
+        type="button"
+        onClick={() =>
+          void navigator.clipboard.writeText(url).then(
+            () => setState('copied'),
+            () => setState('failed'),
+          )
+        }
+        className="rounded border border-accent-border px-2 py-1 text-[11px] text-accent-ink"
+      >
+        <span role="status">{state === 'copied' ? 'Copied ✓' : state === 'failed' ? 'Select the link to copy it' : 'Copy'}</span>
+      </button>
+    </>
+  )
 }
 
 function FilterChip({
@@ -183,14 +224,7 @@ function Row({ entry }: { entry: HistoryEntry }) {
                 Share privately
               </button>
             ) : null}
-            <button
-              type="button"
-              disabled={pending}
-              onClick={onDelete}
-              className="rounded-lg px-2.5 py-2 text-left text-xs text-charcoal-2 transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-50"
-            >
-              Delete
-            </button>
+            <DeleteButton pending={pending} onDelete={onDelete} />
           </div>
         </details>
       </div>
@@ -199,21 +233,12 @@ function Row({ entry }: { entry: HistoryEntry }) {
         <div className="mt-3 rounded-lg border border-accent-border bg-accent-soft p-3">
           <p className="text-xs font-medium text-accent-ink">Anyone with this link can view this report</p>
           <div className="mt-1.5 flex items-center gap-2">
-            <code className="flex-1 overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono text-[11px]">
-              {shareUrl}
-            </code>
-            <button
-              type="button"
-              onClick={() => void navigator.clipboard.writeText(shareUrl)}
-              className="rounded border border-accent-border px-2 py-1 text-[11px] text-accent-ink"
-            >
-              Copy
-            </button>
+            <ShareLink url={shareUrl} />
           </div>
         </div>
       ) : null}
 
-      {error !== undefined ? <p className="mt-2 text-xs text-danger">{error}</p> : null}
+      {error !== undefined ? <p role="alert" className="mt-2 text-xs text-danger">{error}</p> : null}
     </li>
   )
 }
@@ -273,9 +298,7 @@ function TableRow({ entry }: { entry: HistoryEntry }) {
                   Share privately
                 </button>
               ) : null}
-              <button type="button" disabled={pending} onClick={onDelete} className="rounded-lg px-2.5 py-2 text-left text-xs text-charcoal-2 transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-50">
-                Delete
-              </button>
+              <DeleteButton pending={pending} onDelete={onDelete} />
             </div>
           </details>
         </td>
@@ -286,19 +309,10 @@ function TableRow({ entry }: { entry: HistoryEntry }) {
           <td colSpan={6} className="px-3 pb-3 pt-2">
             {shareUrl !== undefined ? (
               <div className="flex items-center gap-2">
-                <code className="flex-1 overflow-x-auto whitespace-nowrap rounded bg-surface px-2 py-1 font-mono text-[11px]">
-                  {shareUrl}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => void navigator.clipboard.writeText(shareUrl)}
-                  className="rounded border border-accent-border px-2 py-1 text-[11px] text-accent-ink"
-                >
-                  Copy
-                </button>
+                <ShareLink url={shareUrl} />
               </div>
             ) : null}
-            {error !== undefined ? <p className="text-xs text-danger">{error}</p> : null}
+            {error !== undefined ? <p role="alert" className="text-xs text-danger">{error}</p> : null}
           </td>
         </tr>
       ) : null}
@@ -436,7 +450,7 @@ export function HistoryList({ entries }: { entries: HistoryEntry[] }) {
                   <th className="p-3 font-medium">Status</th>
                   <th className="p-3 font-medium">Checked</th>
                   <th className="p-3 font-medium">Type</th>
-                  <th className="p-3" />
+                  <th className="p-3"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>

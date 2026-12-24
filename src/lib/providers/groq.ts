@@ -54,7 +54,7 @@ const TOKENS_PER_MINUTE = 8_000
  * tokeniser for a budget guard is not worth the bundle — so the guard has to
  * tolerate being off by a meaningful margin without ever hitting the real wall.
  */
-const TOKEN_BUDGET_PER_MINUTE = 6_000
+const TOKEN_BUDGET_PER_MINUTE = 7_000
 
 const REQUEST_TIMEOUT_MS = 20_000
 // Low reasoning needs an allowance separate from the JSON answer.

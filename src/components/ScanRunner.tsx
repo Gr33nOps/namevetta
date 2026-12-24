@@ -45,9 +45,9 @@ type Action =
   | { type: 'complete'; summary: ScanSummary }
   | { type: 'ai_summary'; summary: AiSummaryEvent }
   | { type: 'error'; message: string; outOfChecks?: boolean }
-  | { type: 'retry_start'; source: SourceId }
-  | { type: 'retry_done'; source: SourceId; summary: ScanSummary }
-  | { type: 'retry_failed'; source: SourceId; message: string }
+  | { type: 'retry_start'; sources: SourceId[] }
+  | { type: 'retry_done'; summary: ScanSummary }
+  | { type: 'retry_failed'; message: string }
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
@@ -75,21 +75,12 @@ function reducer(state: State, action: Action): State {
       return { ...state, aiSummary: action.summary }
     case 'error':
       return { ...state, error: action.message, outOfChecks: action.outOfChecks ?? false }
-    case 'retry_start': {
-      const retrying = new Set(state.retrying)
-      retrying.add(action.source)
-      return { ...state, retrying, retryError: undefined }
-    }
-    case 'retry_done': {
-      const retrying = new Set(state.retrying)
-      retrying.delete(action.source)
-      return { ...state, retrying, summary: action.summary }
-    }
-    case 'retry_failed': {
-      const retrying = new Set(state.retrying)
-      retrying.delete(action.source)
-      return { ...state, retrying, retryError: action.message }
-    }
+    case 'retry_start':
+      return { ...state, retrying: new Set(action.sources), retryError: undefined }
+    case 'retry_done':
+      return { ...state, retrying: new Set(), summary: action.summary }
+    case 'retry_failed':
+      return { ...state, retrying: new Set(), retryError: action.message }
   }
 }
 
@@ -226,14 +217,15 @@ export function ScanRunner({ context }: { context: ScanContext }) {
   }, [context.name, context.category, context.scanType, context.description, context.includeSpecialized, order, attempt])
 
   /**
-   * Retry one source that came back `unable_to_verify`, without spending a
-   * new quota unit. Sends the results already on screen so the server can
-   * recompute the score and coverage around the one updated source; the
+   * Retry sources that came back `unable_to_verify`, without spending a new
+   * quota unit. One request at a time: two would each replace the summary with
+   * one that lacks the other's answer. Sends the results already on screen so the server can
+   * recompute the score and coverage around the updated ones; the
    * response replaces `summary` wholesale, same as the initial scan.
    */
-  const retrySource = async (source: SourceId): Promise<void> => {
-    if (state.summary === undefined || state.retrying.has(source)) return
-    dispatch({ type: 'retry_start', source })
+  const retrySources = async (sources: SourceId[]): Promise<void> => {
+    if (state.summary === undefined || state.retrying.size > 0 || sources.length === 0) return
+    dispatch({ type: 'retry_start', sources })
 
     try {
       const response = await fetch('/api/scan/retry', {
@@ -242,7 +234,7 @@ export function ScanRunner({ context }: { context: ScanContext }) {
         body: JSON.stringify({
           context,
           results: state.summary.results,
-          source,
+          sources,
           ...(state.scanId === undefined ? {} : { scanId: state.scanId }),
         }),
       })
@@ -252,15 +244,14 @@ export function ScanRunner({ context }: { context: ScanContext }) {
       if (!response.ok || body.summary === undefined) {
         dispatch({
           type: 'retry_failed',
-          source,
           message: body.error ?? 'The retry did not complete. Try again in a moment.',
         })
         return
       }
 
-      dispatch({ type: 'retry_done', source, summary: body.summary })
+      dispatch({ type: 'retry_done', summary: body.summary })
     } catch {
-      dispatch({ type: 'retry_failed', source, message: 'Could not reach the server to retry.' })
+      dispatch({ type: 'retry_failed', message: 'Could not reach the server to retry.' })
     }
   }
 
@@ -277,7 +268,7 @@ export function ScanRunner({ context }: { context: ScanContext }) {
           </h1>
           <p className="mt-2.5 text-[15px] text-charcoal-2">{state.error}</p>
           <Link
-            href="/auth"
+            href={`/auth?next=${encodeURIComponent(`${pathname}${searchParams.size ? `?${searchParams}` : ''}`)}`}
             className="mt-6 btn-primary rounded-xl px-5 py-2.5 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             Sign in for more
@@ -384,7 +375,7 @@ export function ScanRunner({ context }: { context: ScanContext }) {
         <Report
           scan={{ context, ...state.summary } satisfies ReportData}
           aiSummary={state.aiSummary}
-          onRetrySource={(source) => void retrySource(source)}
+          onRetrySources={(sources) => void retrySources(sources)}
           retryingSources={state.retrying}
         />
       </div>

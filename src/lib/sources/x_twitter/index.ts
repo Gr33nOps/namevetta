@@ -1,20 +1,27 @@
 /**
- * X / Twitter check.
+ * X / Twitter check, through X's own public oEmbed endpoint.
  *
- * The profile URL answers 404 for a handle nobody holds, which is more than
- * Instagram or TikTok will do. Worth knowing this is the most likely of these
- * to change: it is a page, not an API, and X has altered its anonymous access
- * repeatedly. An unexpected answer resolves to unverified, never to free.
+ * The profile page used to answer 404 for a handle nobody holds. X now serves
+ * the same 200 application shell for every handle, so probing the page called
+ * every name taken. oEmbed still answers the question it was built for: 200
+ * with an embed document for a public account, 404 for anything else.
  *
- * Verified against a known-taken and a known-free name, using the product's own
- * identifying User-Agent rather than a browser's.
+ * Only a real embed document counts as taken, so another silent change to a
+ * catch-all 200 resolves to unverified instead of a false conflict.
+ *
+ * Verified against two known-taken and two known-free handles.
  */
 import { exactProbeAdapter } from '@/lib/sources/exact-probe'
 
 export const xTwitterAdapter = exactProbeAdapter({
   id: 'x_twitter',
   label: 'X / Twitter',
-  probe: (n) => `https://x.com/${encodeURIComponent(n)}`,
+  probe: (n) =>
+    `https://publish.x.com/oembed?omit_script=1&url=${encodeURIComponent(`https://twitter.com/${n}`)}`,
   page: (n) => `https://x.com/${encodeURIComponent(n)}`,
   kind: 'social handle',
+  decide: (status, body) => {
+    if (status === 404) return false
+    return status === 200 && /"provider_name"\s*:/.test(body) ? true : undefined
+  },
 })

@@ -12,6 +12,14 @@ import type { SourceId, SourceResult } from './types'
 /* -------------------------------------------------------------------------- */
 
 export interface AdapterDeps {
+  /**
+   * Ask only what decides whether a generated name is worth offering.
+   *
+   * The generator scans many names at once. Checking all 37 TLDs for each one
+   * floods the registries that rate-limit, and the full report covers them
+   * when somebody opens a name.
+   */
+  focused?: boolean
   /** Abort signal carrying the per-source timeout. Adapters must honour it. */
   signal: AbortSignal
   /** Structured logger scoped to this source + scan. */
@@ -116,9 +124,8 @@ export const SOURCE_MANIFEST: Record<SourceId, SourceManifestEntry> = {
     id: 'domain',
     label: 'Domains',
     runsOn: ['quick', 'deep'],
-    // 37 TLDs in batches of six is roughly seven sequential rounds of RDAP,
-    // plus the squat-variant probes on a Deep Check. Eight seconds was sized
-    // for four lookups and would now time out most scans.
+    // 37 TLDs queued three at a time per registry, plus the squat-variant
+    // probes on a Deep Check. Usually a few seconds; this is the ceiling.
     timeoutMs: 30_000,
     cacheTtlSeconds: 6 * HOUR,
     baseConfidenceCeiling: 95,

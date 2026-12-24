@@ -81,9 +81,16 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const encoder = new TextEncoder()
+  // Set when the visitor leaves. Writing to a cancelled stream throws, which
+  // used to mark a scan that was going fine as failed.
+  let gone = false
   const stream = new ReadableStream<Uint8Array>({
+    cancel() {
+      gone = true
+    },
     async start(controller) {
       const send = (value: unknown): void => {
+        if (gone) return
         controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`))
       }
 
@@ -128,17 +135,17 @@ export async function POST(req: Request): Promise<Response> {
             void saveAiSummary(completedReportId, outcome.text, outcome.model, true).catch(() => {})
           }
         }
-      } catch (cause) {
+      } catch {
         // The orchestrator is built not to throw, so reaching here is a bug.
         // Tell the client plainly rather than truncating the stream and leaving
         // the UI waiting forever.
         if (scanId !== undefined) void failScan(scanId).catch(() => {})
         send({
           type: 'error',
-          message: cause instanceof Error ? cause.message : 'The scan failed unexpectedly.',
+          message: 'The check stopped unexpectedly. Please try again.',
         })
       } finally {
-        controller.close()
+        if (!gone) controller.close()
       }
     },
   })

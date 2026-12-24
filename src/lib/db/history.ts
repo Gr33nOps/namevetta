@@ -17,6 +17,7 @@ export interface HistoryEntry {
   name: string
   category: string
   scanType: 'quick' | 'deep'
+  includeSpecialized: boolean
   status: string
   createdAt: string
   score: number | undefined
@@ -35,6 +36,7 @@ interface ScanRow {
   name: string
   category: string
   scan_type: 'quick' | 'deep'
+  include_specialized: boolean
   status: string
   created_at: string
   /**
@@ -53,6 +55,7 @@ function toEntry(row: ScanRow): HistoryEntry {
     name: row.name,
     category: row.category,
     scanType: row.scan_type,
+    includeSpecialized: row.include_specialized,
     status: row.status,
     createdAt: row.created_at,
     score: report?.digital_score,
@@ -61,7 +64,7 @@ function toEntry(row: ScanRow): HistoryEntry {
   }
 }
 
-const SELECT = 'id, name, category, scan_type, status, created_at, reports(digital_score, coverage, verdict)'
+const SELECT = 'id, name, category, scan_type, include_specialized, status, created_at, reports(digital_score, coverage, verdict)'
 
 /** Recent scans for a subject. Empty when persistence is unavailable. */
 export async function recentScans(subject: Subject, limit = 50): Promise<HistoryEntry[]> {

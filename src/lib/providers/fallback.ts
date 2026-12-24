@@ -1,75 +1,118 @@
 import 'server-only'
+import { deadline } from '@/lib/abort'
 import { groqProvider } from './groq'
-import { geminiProvider } from './gemini'
+import { completeWithFastGemini, geminiProvider } from './gemini'
 import type { LLMRequest, LLMResult } from './llm'
 import { LLMUnavailableError } from './llm'
 
-// One signal spans a naming run. After a Gemini failure, use Groq first for a
-// short cooldown so a real outage does not cost a timeout at every stage. The
-// cooldown expires, so a brief high-demand spike does not hand the rest of the
-// run to the backup model.
-const BACKUP_COOLDOWN_MS = 60_000
-const backupRuns = new WeakMap<AbortSignal, number>()
-// Gemini's "high demand" 503s usually clear within seconds.
-const QUICK_FAILURE_MS = 10_000
-const PRIMARY_RETRY_DELAY_MS = 2_000
+/**
+ * Gemini first, with a backup already on its way when Gemini is slow.
+ *
+ * The providers used to be tried strictly in turn, so an overloaded Gemini cost
+ * its whole timeout, plus a retry, before anything else was asked. That was
+ * most of the time a naming run took. Now each provider gets a short head start
+ * over the next one, a failure starts the next one at once, and the first
+ * answer wins.
+ */
+const HEAD_START_MS = 5_000
 
-function providerFailure(primaryError: unknown, fallbackError: unknown): unknown {
-  if (fallbackError instanceof LLMUnavailableError && fallbackError.reason === 'rate_limited') return fallbackError
-  if (primaryError instanceof LLMUnavailableError && ['no_api_key', 'budget_exhausted'].includes(primaryError.reason)) return fallbackError
-  return primaryError
+/** Longest one request may take across every provider. */
+const OVERALL_MS = 40_000
+
+/**
+ * How long the main model is left alone after it fails or loses the race.
+ *
+ * Without this every stage of a run, and every run after it, would spend the
+ * same head start rediscovering the same outage.
+ */
+const PRIMARY_COOLDOWN_MS = 5 * 60_000
+let primaryPausedUntil = 0
+
+/** Test seam: forget a recorded outage. */
+export function resetProviderCooldown(): void {
+  primaryPausedUntil = 0
 }
 
-function inCooldown(signal: AbortSignal | undefined): boolean {
-  const since = signal ? backupRuns.get(signal) : undefined
-  if (since === undefined) return false
-  if (Date.now() - since < BACKUP_COOLDOWN_MS) return true
-  backupRuns.delete(signal!)
-  return false
-}
-
-async function completePrimary(request: LLMRequest): Promise<LLMResult> {
-  const started = Date.now()
-  try {
-    return await geminiProvider.complete(request)
-  } catch (error) {
-    const quickProviderError =
-      error instanceof LLMUnavailableError &&
-      error.reason === 'provider_error' &&
-      Date.now() - started < QUICK_FAILURE_MS
-    if (!quickProviderError) throw error
-    request.signal?.throwIfAborted()
-    await new Promise((resolve) => setTimeout(resolve, PRIMARY_RETRY_DELAY_MS))
-    request.signal?.throwIfAborted()
-    return geminiProvider.complete(request)
-  }
+/** The error worth reporting when nobody answered. */
+function mostUseful(errors: readonly unknown[]): unknown {
+  const reasons = errors.filter((error) => error instanceof LLMUnavailableError)
+  return (
+    // A rate limit carries a wait time, so it is the one a caller can act on.
+    reasons.find((error) => error.reason === 'rate_limited') ??
+    reasons.find((error) => !['no_api_key', 'budget_exhausted'].includes(error.reason)) ??
+    reasons.find((error) => error.reason === 'budget_exhausted') ??
+    errors[0]
+  )
 }
 
 export async function completeWithFallback(request: LLMRequest): Promise<LLMResult> {
   request.signal?.throwIfAborted()
-  if (inCooldown(request.signal)) {
-    try { return await groqProvider.complete(request) }
-    catch (fallbackError) {
-      request.signal!.throwIfAborted()
-      try {
-        const result = await geminiProvider.complete(request)
-        backupRuns.delete(request.signal!)
-        return result
-      } catch (primaryError) { throw providerFailure(primaryError, fallbackError) }
-    }
+
+  const race = deadline(OVERALL_MS, request.signal)
+  const raced: LLMRequest = { ...request, signal: race.signal }
+
+  const primary = {
+    main: true,
+    run: () => geminiProvider.complete(raced),
   }
-  try { return await completePrimary(request) }
-  catch (primaryError) {
-    request.signal?.throwIfAborted()
-    try {
-      const result = await groqProvider.complete(request)
-      if (request.signal) backupRuns.set(request.signal, Date.now())
-      return result
+  const backups = [
+    { main: false, run: () => completeWithFastGemini(raced) },
+    { main: false, run: () => groqProvider.complete(raced) },
+  ]
+  // A paused primary goes to the back rather than away, so it can still answer
+  // when both backups are down.
+  const queue =
+    Date.now() < primaryPausedUntil ? [...backups, primary] : [primary, ...backups]
+
+  return new Promise<LLMResult>((resolve, reject) => {
+    const errors: unknown[] = []
+    let next = 0
+    let running = 0
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const finish = (done: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      race.signal.removeEventListener('abort', onAbort)
+      done()
+      race.clear()
+      race.abort()
     }
-    catch (fallbackError) {
-      // Preserve either provider's cooldown instead of retrying an outage
-      // immediately while the remaining provider is still rate limited.
-      throw providerFailure(primaryError, fallbackError)
+    const onAbort = (): void =>
+      finish(() =>
+        reject(
+          request.signal?.aborted === true
+            ? request.signal.reason
+            : new LLMUnavailableError('timeout', 'No AI service answered in time.'),
+        ),
+      )
+
+    const start = (): void => {
+      clearTimeout(timer)
+      const attempt = queue[next++]
+      if (attempt === undefined || settled) return
+      running++
+      if (next < queue.length) timer = setTimeout(start, HEAD_START_MS)
+      attempt.run().then(
+        (result) =>
+          finish(() => {
+            if (attempt.main) primaryPausedUntil = 0
+            else if (queue[0] === primary) primaryPausedUntil = Date.now() + PRIMARY_COOLDOWN_MS
+            resolve(result)
+          }),
+        (error: unknown) => {
+          running--
+          errors.push(error)
+          if (settled) return
+          if (next < queue.length) start()
+          else if (running === 0) finish(() => reject(mostUseful(errors)))
+        },
+      )
     }
-  }
+
+    race.signal.addEventListener('abort', onAbort, { once: true })
+    start()
+  })
 }

@@ -1,383 +1,163 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('./namegen', () => ({ generateNames: vi.fn() }))
 vi.mock('@/lib/sources/domain', () => ({ checkCandidateDomain: vi.fn() }))
-vi.mock('@/lib/orchestrator/run', () => ({ runScanToCompletion: vi.fn() }))
-import { generateNames } from './namegen'
+vi.mock('@/lib/orchestrator/run', () => ({ runScanToCompletion: vi.fn(), runSource: vi.fn() }))
+vi.mock('@/lib/db/client', () => ({ isDatabaseConfigured: () => false }))
+import type { SourceId, SourceResult } from '@/lib/core/types'
+import { runScanToCompletion, runSource } from '@/lib/orchestrator/run'
 import { checkCandidateDomain } from '@/lib/sources/domain'
-import { runScanToCompletion } from '@/lib/orchestrator/run'
-import { generateShortlist } from './shortlist'
-const names = [
-  'Cedar Table',
-  'Willow Pantry',
-  'Sunday Crumb',
-  'Copper Apron',
-  'Orchard Oven',
-]
-const clean = () => ({
-  results: [
-    {
-      source: 'github',
-      status: 'no_conflict',
-      confidence: 95,
-      exactMatches: [],
-      similarMatches: [],
-      evidence: [],
-      checkedAt: new Date().toISOString(),
-      expiresAt: new Date().toISOString(),
-      fromCache: false,
-    },
-  ],
-  viability: {
-    score: 85,
-    rawScore: 85,
-    caps: [],
-    groups: [],
-    conflicts: [],
-    scoringVersion: 1,
-  },
-  coverage: 80,
-})
+import { generateNames } from './namegen'
+import { existingUse, generateShortlist, type ShortlistProgress } from './shortlist'
+
+const names = ['Cedar Table', 'Willow Pantry', 'Sunday Crumb', 'Copper Apron', 'Orchard Oven', 'Maple Kiln']
+const generate = vi.mocked(generateNames)
+const lookup = vi.mocked(checkCandidateDomain)
+const scan = vi.mocked(runScanToCompletion)
+const web = vi.mocked(runSource)
+type Summary = Awaited<ReturnType<typeof runScanToCompletion>>
+
+function result(source: SourceId, owner?: string): SourceResult {
+  return {
+    source,
+    exactMatches: owner === undefined ? [] : [{ owner }],
+  } as unknown as SourceResult
+}
+function summary(over: { results?: SourceResult[]; score?: number; coverage?: number; caps?: unknown[] } = {}): Summary {
+  return {
+    results: over.results ?? [result('github')],
+    viability: { score: over.score ?? 90, rawScore: 90, caps: over.caps ?? [], groups: [], conflicts: [], scoringVersion: 1 },
+    coverage: over.coverage ?? 80,
+  } as unknown as Summary
+}
+/** Offers each batch in turn, running the caller's .com check as the real one does. */
+function offer(...batches: string[][]) {
+  let round = 0
+  generate.mockImplementation(async (_category, _description, _seed, options) => {
+    const batch = batches[round++] ?? []
+    const open = await options!.prepareCandidates!(batch)
+    if (open.length === 0) return { status: 'unavailable', reason: 'None were free.' }
+    return { status: 'ready', names: open, reasons: Object.fromEntries(open.map((name) => [name, `Why ${name}.`])) }
+  })
+}
+const run = (extra = {}) => generateShortlist({ category: 'saas', description: 'a media tracker', ...extra })
+const checkedNames = () => scan.mock.calls.map(([context]) => context.name)
+
 beforeEach(() => {
   vi.resetAllMocks()
-  vi.mocked(generateNames).mockResolvedValue({ status: 'ready', names })
-  vi.mocked(checkCandidateDomain).mockImplementation(async (name) => ({
-    domain: name.replaceAll(' ', '').toLowerCase() + '.com',
-    state: 'no_registration',
-    note: 'No registration found',
-  }))
-  vi.mocked(runScanToCompletion).mockImplementation(
-    async () => clean() as Awaited<ReturnType<typeof runScanToCompletion>>,
-  )
+  offer(names)
+  lookup.mockResolvedValue({ domain: '', state: 'no_registration', note: '' })
+  scan.mockResolvedValue(summary())
+  web.mockResolvedValue(result('web'))
 })
-it('offers a checked domain variant without changing the brand name', async () => {
-  vi.mocked(checkCandidateDomain).mockImplementation(
-    async (name, _signal, tld = 'com') => ({
-      domain: name.replaceAll(' ', '').toLowerCase() + '.' + tld,
-      state: name.startsWith('get ') ? 'no_registration' : 'registered',
-      note: '',
-    }),
-  )
-  const result = await generateShortlist({
-    category: 'saas',
-    description: 'a media tracker',
+
+it('returns four names with their .com and the reason for each', async () => {
+  const outcome = await run()
+  if (outcome.status !== 'ready') throw new Error('expected four names')
+  expect(outcome.ranked.candidates).toHaveLength(4)
+  expect(outcome.ranked.candidates[0]).toMatchObject({
+    name: 'Cedar Table',
+    why: 'Why Cedar Table.',
+    domain: { name: 'cedartable.com', comState: 'no_registration' },
   })
-  expect(result.status).toBe('ready')
-  if (result.status === 'ready')
-    expect(result.ranked.candidates[0]).toMatchObject({
-      name: 'Cedar Table',
-      domain: { name: 'getcedartable.com', comState: 'registered' },
-    })
+  expect(outcome.ranked.candidates[0]!.takenOn).toBeUndefined()
 })
-it('rejects confirmed namespace conflicts even when a domain variant is free', async () => {
-  vi.mocked(runScanToCompletion).mockImplementation(
-    async () =>
-      ({
-        ...clean(),
-        viability: {
-          ...clean().viability,
-          score: 35,
-          caps: [{ reason: 'Exact conflict confirmed on npm', maximum: 35 }],
-        },
-      }) as Awaited<ReturnType<typeof runScanToCompletion>>,
+
+it.each(['registered', 'unknown'] as const)('never researches a name whose .com is %s', async (state) => {
+  lookup.mockImplementation(async (name) => ({ domain: '', state: name === 'Cedar Table' ? state : 'no_registration', note: '' }))
+  await run()
+  expect(checkedNames()).not.toContain('Cedar Table')
+})
+
+it.each<[string, Summary]>([
+  ['an exact match on a package registry', summary({ results: [result('npm', 'someone')] })],
+  ['a capped score', summary({ caps: [{ reason: 'Exact conflict', maximum: 35 }] })],
+  ['thin coverage', summary({ coverage: 49 })],
+  ['a low score', summary({ score: 69 })],
+])('turns a name down for %s', async (_label, bad) => {
+  scan.mockImplementation(async (context) => (context.name === 'Cedar Table' ? bad : summary()))
+  const rejected: string[] = []
+  const outcome = await run({ onReject: (name: string) => rejected.push(name) })
+  expect(outcome.status).toBe('ready')
+  expect(rejected).toEqual(['Cedar Table'])
+})
+
+it('turns a name down when a web search finds somebody using it', async () => {
+  web.mockImplementation(async (_id, context) => result('web', context.name === 'Cedar Table' ? 'cedartable.net' : undefined))
+  const outcome = await run()
+  expect(outcome.status === 'ready' && outcome.ranked.candidates.map((c) => c.name)).not.toContain('Cedar Table')
+})
+
+it('writes a fresh round when the first falls short, without repeating names', async () => {
+  offer(names.slice(0, 2), names.slice(2))
+  expect((await run()).status).toBe('ready')
+  expect(generate.mock.calls[1]![3]!.exclude).toEqual(names.slice(0, 2))
+})
+
+it('uses a name with a stray personal handle only to make up the numbers, and says so', async () => {
+  offer(names.slice(0, 4), [], [])
+  scan.mockImplementation(async (context) =>
+    summary({ results: [result('flickr', context.name === 'Cedar Table' ? 'someone' : undefined)] }),
   )
-  const result = await generateShortlist({
-    category: 'saas',
-    description: 'a media tracker',
-  })
-  expect(result.status).toBe('incomplete')
+  const outcome = await run()
+  if (outcome.status !== 'ready') throw new Error('expected four names')
+  expect(outcome.ranked.candidates.find((c) => c.name === 'Cedar Table')!.takenOn).toEqual(['Flickr'])
 })
-it('still rejects an established same-industry business', async () => {
-  vi.mocked(runScanToCompletion).mockImplementation(
-    async () =>
-      ({
-        ...clean(),
-        viability: {
-          ...clean().viability,
-          score: 40,
-          caps: [{ reason: 'Exact major same-industry business', maximum: 40 }],
-        },
-      }) as Awaited<ReturnType<typeof runScanToCompletion>>,
-  )
-  expect(
-    (
-      await generateShortlist({
-        category: 'saas',
-        description: 'a media tracker',
-      })
-    ).status,
-  ).toBe('incomplete')
+
+it('returns what passed when it cannot find four, and never pads', async () => {
+  offer(['Cedar Table'])
+  const outcome = await run()
+  expect(outcome).toMatchObject({ status: 'partial', message: expect.stringContaining('Only one name') })
 })
-it('returns checked progress when no further names pass', async () => {
-  vi.mocked(generateNames)
-    .mockResolvedValueOnce({ status: 'ready', names: ['Cedar Table'] })
-    .mockResolvedValue({ status: 'unavailable', reason: 'Allowance reached' })
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'a bakery',
-  })
-  expect(result.status).toBe('partial')
-  if (result.status === 'partial')
-    expect(result.ranked.candidates).toHaveLength(1)
+
+it('writes the next round while a thin shortlist is still being checked', async () => {
+  offer(names.slice(0, 2), names.slice(2))
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  scan.mockImplementation(async () => { await gate; return summary() })
+  const pending = run()
+  await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
+  expect(checkedNames()).toEqual(names.slice(0, 2))
+  release()
+  expect((await pending).status).toBe('ready')
 })
-it('enforces the overall deadline even when an adapter never resolves', async () => {
+
+it('stops at once when the naming service is out', async () => {
+  generate.mockResolvedValue({ status: 'unavailable', final: true, reason: 'Out of allowance.' })
+  expect(await run()).toEqual({ status: 'incomplete', message: 'Out of allowance.' })
+  expect(generate).toHaveBeenCalledTimes(1)
+})
+
+it('survives one check crashing', async () => {
+  scan.mockImplementationOnce(async () => { throw new Error('boom') })
+  expect((await run()).status).toBe('ready')
+})
+
+it('streams each name as it passes', async () => {
+  const seen: ShortlistProgress[] = []
+  await run({ onProgress: (progress: ShortlistProgress) => seen.push(progress) })
+  expect(seen.at(-1)!.found!.length).toBeGreaterThanOrEqual(3)
+  expect(seen.at(-1)!.found![0]).toMatchObject({ domain: expect.stringMatching(/\.com$/), why: expect.any(String) })
+})
+
+it('returns within its deadline even if a check never settles', async () => {
   vi.useFakeTimers()
-  vi.mocked(generateNames).mockImplementation(() => new Promise(() => {}))
   try {
-    const pending = generateShortlist({
-      category: 'restaurant',
-      description: 'a bakery',
-    })
-    await vi.advanceTimersByTimeAsync(260000)
+    scan.mockImplementation(() => new Promise(() => {}))
+    const pending = run()
+    await vi.advanceTimersByTimeAsync(90_000)
     expect((await pending).status).toBe('incomplete')
   } finally {
     vi.useRealTimers()
   }
-}, 1000)
-it('returns exactly four screened names and stops spending on extras', async () => {
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-  })
-  expect(result.status).toBe('ready')
-  if (result.status === 'ready')
-    expect(result.ranked.candidates).toHaveLength(4)
-  expect(runScanToCompletion).toHaveBeenCalledTimes(4)
-})
-it('keeps a strong name with a verified alternative and reports its taken com', async () => {
-  vi.mocked(checkCandidateDomain).mockImplementation(
-    async (name, _signal, tld = 'com') => ({
-      domain: name.replaceAll(' ', '').toLowerCase() + '.' + tld,
-      state: tld === 'com' ? 'registered' : 'no_registration',
-      note: '',
-    }),
-  )
-  vi.mocked(runScanToCompletion).mockImplementation(
-    async () =>
-      ({
-        ...clean(),
-        results: [
-          ...clean().results,
-          {
-            ...clean().results[0],
-            source: 'domain',
-            meta: { canonicalComState: 'registered' },
-          },
-        ],
-      }) as Awaited<ReturnType<typeof runScanToCompletion>>,
-  )
-  const result = await generateShortlist({
-    category: 'saas',
-    description: 'a useful app',
-  })
-  expect(result.status).toBe('ready')
-  if (result.status === 'ready')
-    expect(result.ranked.candidates[0]?.domain).toMatchObject({
-      name: 'cedartable.app',
-      comState: 'registered',
-    })
-})
-it('preserves editorial order when presenting equally viable generated names', async () => {
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-  })
-  expect(result.status).toBe('ready')
-  if (result.status === 'ready')
-    expect(result.ranked.candidates.map((candidate) => candidate.name)).toEqual(
-      ['Cedar Table', 'Willow Pantry', 'Sunday Crumb', 'Copper Apron'],
-    )
-})
-it('refills with new directions when a whole pool has occupied domains', async () => {
-  vi.mocked(generateNames).mockResolvedValueOnce({
-    status: 'ready',
-    names: ['Taken Name'],
-  })
-  vi.mocked(checkCandidateDomain).mockImplementation(
-    async (name, _signal, tld = 'com') => ({
-      domain: name.replaceAll(' ', '').toLowerCase() + '.' + tld,
-      state: name.includes('Taken Name') ? 'registered' : 'no_registration',
-      note: '',
-    }),
-  )
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-  })
-  expect(result.status).toBe('ready')
-  expect(generateNames).toHaveBeenNthCalledWith(
-    2,
-    expect.any(String),
-    expect.any(String),
-    undefined,
-    expect.objectContaining({
-      exclude: expect.arrayContaining(['Taken Name']),
-    }),
-  )
-  expect(runScanToCompletion).not.toHaveBeenCalledWith(
-    expect.objectContaining({ name: 'Taken Name' }),
-    expect.anything(),
-  )
-})
-it('never fills a shortlist with unknown domains or low evidence', async () => {
-  vi.mocked(checkCandidateDomain).mockResolvedValueOnce({
-    domain: 'cedartable.com',
-    state: 'unknown',
-    note: 'Timeout',
-  })
-  vi.mocked(runScanToCompletion).mockImplementation(
-    async () =>
-      ({ ...clean(), coverage: 15 }) as Awaited<
-        ReturnType<typeof runScanToCompletion>
-      >,
-  )
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-  })
-  expect(result.status).toBe('incomplete')
-})
-it('does not count duplicates from a refill as additional names', async () => {
-  vi.mocked(generateNames).mockResolvedValue({
-    status: 'ready',
-    names: ['Cedar Table', 'cedar table'],
-  })
-  expect(
-    (
-      await generateShortlist({
-        category: 'restaurant',
-        description: 'A seasonal bakery',
-      })
-    ).status,
-  ).toBe('partial')
-  expect(runScanToCompletion).toHaveBeenCalledTimes(1)
-})
-it('does no provider work after cancellation', async () => {
-  await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-    signal: AbortSignal.abort(),
-  })
-  expect(generateNames).not.toHaveBeenCalled()
 })
 
-it('rejects a domain that becomes registered during the full scan', async () => {
-  vi.mocked(runScanToCompletion).mockImplementation(
-    async () =>
-      ({
-        ...clean(),
-        results: [
-          {
-            ...clean().results[0],
-            source: 'domain',
-            meta: { canonicalComState: 'registered' },
-          },
-        ],
-      }) as Awaited<ReturnType<typeof runScanToCompletion>>,
-  )
-  expect(
-    (
-      await generateShortlist({
-        category: 'restaurant',
-        description: 'A seasonal bakery',
-      })
-    ).status,
-  ).toBe('incomplete')
-})
-
-it('recovers from a transient model failure without losing the run', async () => {
-  vi.mocked(generateNames).mockResolvedValueOnce({
-    status: 'unavailable',
-    reason: 'Busy',
-    retryable: true,
-    retryAfterMs: 1,
+describe('existingUse', () => {
+  it('treats a LinkedIn page as taken and one other handle as minor', () => {
+    expect(existingUse([result('social_check', 'LinkedIn')]).kind).toBe('taken')
+    expect(existingUse([result('social_check', 'TikTok')])).toEqual({ kind: 'minor', places: ['TikTok'] })
   })
-  const progress = vi.fn()
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-    onProgress: progress,
+  it('treats three stray handles as taken', () => {
+    expect(existingUse([result('flickr', 'a'), result('vimeo', 'b'), result('patreon', 'c')]).kind).toBe('taken')
   })
-  expect(result.status).toBe('ready')
-  expect(progress).toHaveBeenCalledWith(
-    expect.objectContaining({
-      message: expect.stringContaining('Retrying automatically'),
-    }),
-  )
-})
-it('cancels the automatic retry when the user leaves', async () => {
-  const abort = new AbortController()
-  vi.mocked(generateNames).mockResolvedValueOnce({
-    status: 'unavailable',
-    reason: 'Busy',
-    retryable: true,
-    retryAfterMs: 61000,
-  })
-  await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-    signal: abort.signal,
-    onProgress: () => abort.abort(),
-  })
-  expect(generateNames).toHaveBeenCalledTimes(1)
-})
-
-it('can retry a provider cooldown on the last round and keep verified names', async () => {
-  vi.mocked(generateNames)
-    .mockResolvedValueOnce({ status: 'ready', names: ['Cedar Table'] })
-    .mockResolvedValueOnce({ status: 'ready', names: ['Copper Apron'] })
-    .mockResolvedValueOnce({ status: 'ready', names: ['Bramble Oven'] })
-    .mockResolvedValueOnce({
-      status: 'unavailable',
-      reason: 'Busy',
-      retryable: true,
-      retryAfterMs: 1,
-    })
-    .mockResolvedValueOnce({ status: 'ready', names: ['Willow Basket'] })
-  const result = await generateShortlist({
-    category: 'restaurant',
-    description: 'A seasonal bakery',
-  })
-  expect(result.status).toBe('ready')
-  expect(runScanToCompletion).toHaveBeenCalledTimes(4)
-})
-
-it('checks four candidates concurrently and preserves editorial order', async () => {
-  let active = 0
-  let peak = 0
-  vi.mocked(runScanToCompletion).mockImplementation(async () => {
-    active++
-    peak = Math.max(peak, active)
-    await new Promise(resolve => setTimeout(resolve, 5))
-    active--
-    return clean() as Awaited<ReturnType<typeof runScanToCompletion>>
-  })
-  const result = await generateShortlist({category:'saas',description:'a media tracker'})
-  expect(peak).toBe(4)
-  if(result.status==='ready') expect(result.ranked.candidates.map(c=>c.name)).toEqual(names.slice(0,4))
-})
-it('passes rejected screening findings into the next naming request', async () => {
-  vi.mocked(generateNames).mockResolvedValueOnce({status:'ready',names:['Taken Name']})
-  vi.mocked(runScanToCompletion).mockResolvedValueOnce({...clean(),viability:{...clean().viability,score:35,caps:[{reason:'Exact conflict confirmed on npm',maximum:35}]}} as Awaited<ReturnType<typeof runScanToCompletion>>)
-  await generateShortlist({category:'saas',description:'a media tracker'})
-  expect(generateNames).toHaveBeenNthCalledWith(2,expect.any(String),expect.any(String),undefined,expect.objectContaining({screeningFeedback:expect.arrayContaining([expect.objectContaining({name:'Taken Name',reason:expect.stringContaining('conflict')})])}))
-})
-
-it('keeps a strong mobile candidate when only an unrelated social handle is occupied', async () => {
-  vi.mocked(runScanToCompletion).mockImplementation(async () => ({
-    ...clean(), results: [{ ...clean().results[0]!, source: 'x_twitter', status: 'confirmed_conflict', exactMatches: [{ externalId: 'x:cedartable', name: 'Cedar Table', categories: [], severity: 'high', similarity: { text: 100, phonetic: 100, visual: 100, overall: 100 }, evidence: [] }] }],
-  }) as Awaited<ReturnType<typeof runScanToCompletion>>)
-  const result = await generateShortlist({ category: 'mobile_app', description: 'A recipe app' })
-  expect(result.status).toBe('ready')
-})
-
-
-it('keeps natural names in editorial review even when other candidates have free com domains', async () => {
-  const pool = ['Sunday', ...names]
-  vi.mocked(checkCandidateDomain).mockImplementation(async name => ({ domain: name.toLowerCase() + '.com', state: name === 'Sunday' ? 'registered' : 'no_registration', note: '' }))
-  vi.mocked(generateNames).mockImplementation(async (_category, _description, _seed, options) => {
-    const prepared = await options!.prepareCandidates!(pool)
-    expect(prepared).toContain('Sunday')
-    return { status: 'ready', names }
-  })
-  expect((await generateShortlist({ category: 'restaurant', description: 'A neighbourhood bakery' })).status).toBe('ready')
+  it('is clear when nothing matched', () => expect(existingUse([result('npm')])).toEqual({ kind: 'clear' }))
 })

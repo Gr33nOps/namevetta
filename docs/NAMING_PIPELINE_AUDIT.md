@@ -1,5 +1,8 @@
 # Naming pipeline audit
 
+> History. This describes the pipeline that was replaced in December 2026. See
+> [NAMING_GENERATION.md](NAMING_GENERATION.md) for how it works now.
+
 ## Runtime defects
 
 The original runtime requested 24 candidates in one generation call. Its user

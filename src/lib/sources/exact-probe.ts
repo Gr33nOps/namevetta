@@ -63,6 +63,13 @@ export interface ExactProbeSpec {
    * one, answers 405.
    */
   method?: 'GET' | 'HEAD'
+  /**
+   * The registry treats `Name` and `name` as different entries.
+   *
+   * Asks for the name as typed, lowercased and capitalised, and reports it free
+   * only when every one of those is.
+   */
+  caseSensitive?: boolean
   /** Extra request headers, where the API insists on one. */
   headers?: Record<string, string>
   /**
@@ -135,65 +142,51 @@ export function exactProbeAdapter(spec: ExactProbeSpec): SourceAdapter {
       if (name.length === 0) {
         return unverifiable(spec.id, 'INVALID_NAME', 'Name contains no usable characters', false)
       }
+      if (spec.caseSensitive !== true) return ask(name, ctx, deps)
 
-      let status: number
-      let body: string
-      try {
-        const response = await request(spec.probe(name), {
-          signal: deps.signal,
-          /*
-            Every status this spec knows how to read is "expected", so it comes
-            back as a value rather than as a throw. Without the claimed list in
-            here, a registry that signals "taken" with a 403 — Bitbucket does,
-            for a deactivated workspace — threw before the decision function
-            ever saw it, and 29% of Bitbucket lookups were recorded as
-            failures when they were actually answers.
-          */
-          expectedStatuses: [...new Set([404, 301, 302, ...claimed, ...free])],
-          retries: spec.retries ?? 1,
-          ...(spec.method === undefined ? {} : { method: spec.method }),
-          ...(spec.headers === undefined ? {} : { headers: spec.headers }),
-        })
-        status = response.status
-        body = response.text
-      } catch (cause) {
-        const failure = failureFor(cause, spec.label)
-        return unverifiable(spec.id, failure.code, failure.message, true)
-      }
+      const typed = ctx.name.replace(/[^\p{L}\p{N}_-]/gu, '')
+      const spellings = [...new Set([typed, name, name[0]!.toUpperCase() + name.slice(1)])].filter(
+        (spelling) => spelling !== '',
+      )
+      const answers = await Promise.all(spellings.map((spelling) => ask(spelling, ctx, deps)))
+      return (
+        answers.find((answer) => answer.status === 'confirmed_conflict') ??
+        answers.find((answer) => answer.status === 'unable_to_verify') ??
+        answers[0]!
+      )
+    },
+  }
 
-      const decide = spec.decide
-      if (decide !== undefined) {
-        const verdict = decide(status, body)
-        if (verdict === undefined) {
-          return unverifiable(
-            spec.id,
-            'UNCLEAR',
-            `${spec.label} answered ${status}, which does not say whether the name is taken.`,
-            true,
-          )
-        }
-        return finish(spec, ctx, name, verdict, deps)
-      }
+  async function ask(name: string, ctx: ScanContext, deps: AdapterDeps): Promise<SourceResult> {
+    let status: number
+    let body: string
+    try {
+      const response = await request(spec.probe(name), {
+        signal: deps.signal,
+        /*
+          Every status this spec knows how to read is "expected", so it comes
+          back as a value rather than as a throw. Without the claimed list in
+          here, a registry that signals "taken" with a 403 — Bitbucket does,
+          for a deactivated workspace — threw before the decision function
+          ever saw it, and 29% of Bitbucket lookups were recorded as
+          failures when they were actually answers.
+        */
+        expectedStatuses: [...new Set([404, 301, 302, ...claimed, ...free])],
+        retries: spec.retries ?? 1,
+        ...(spec.method === undefined ? {} : { method: spec.method }),
+        ...(spec.headers === undefined ? {} : { headers: spec.headers }),
+      })
+      status = response.status
+      body = response.text
+    } catch (cause) {
+      const failure = failureFor(cause, spec.label)
+      return unverifiable(spec.id, failure.code, failure.message, true)
+    }
 
-      if (spec.claimedFromBody !== undefined) {
-        const verdict = status === 200 ? spec.claimedFromBody(body) : undefined
-        if (verdict === undefined) {
-          return unverifiable(
-            spec.id,
-            'UNCLEAR',
-            `${spec.label} did not give a usable answer.`,
-            true,
-          )
-        }
-        return finish(spec, ctx, name, verdict, deps)
-      }
-
-      if (claimed.includes(status)) {
-        return finish(spec, ctx, name, true, deps)
-      } else if (free.includes(status)) {
-        return finish(spec, ctx, name, false, deps)
-      } else {
-        // Anything unexpected is an absence of information, not good news.
+    const decide = spec.decide
+    if (decide !== undefined) {
+      const verdict = decide(status, body)
+      if (verdict === undefined) {
         return unverifiable(
           spec.id,
           'UNCLEAR',
@@ -201,7 +194,35 @@ export function exactProbeAdapter(spec: ExactProbeSpec): SourceAdapter {
           true,
         )
       }
-    },
+      return finish(spec, ctx, name, verdict, deps)
+    }
+
+    if (spec.claimedFromBody !== undefined) {
+      const verdict = status === 200 ? spec.claimedFromBody(body) : undefined
+      if (verdict === undefined) {
+        return unverifiable(
+          spec.id,
+          'UNCLEAR',
+          `${spec.label} did not give a usable answer.`,
+          true,
+        )
+      }
+      return finish(spec, ctx, name, verdict, deps)
+    }
+
+    if (claimed.includes(status)) {
+      return finish(spec, ctx, name, true, deps)
+    } else if (free.includes(status)) {
+      return finish(spec, ctx, name, false, deps)
+    } else {
+      // Anything unexpected is an absence of information, not good news.
+      return unverifiable(
+        spec.id,
+        'UNCLEAR',
+        `${spec.label} answered ${status}, which does not say whether the name is taken.`,
+        true,
+      )
+    }
   }
 }
 

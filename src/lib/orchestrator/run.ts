@@ -51,9 +51,26 @@ export interface RunOptions {
   /** Overall ceiling for the whole scan, independent of per-source timeouts. */
   overallTimeoutMs?: number
   log?: (event: string, data?: Record<string, unknown>) => void
+  /** Sources to run on top of the scan type's own, such as company registers. */
+  extraSources?: readonly SourceId[]
+  /** See `AdapterDeps.focused`. */
+  focused?: boolean
+  /**
+   * End the scan early once the answer is settled, and cancel what is left.
+   * Called with every result so far. The summary covers only those.
+   */
+  stopWhen?: (results: readonly SourceResult[]) => boolean
 }
 
 const DEFAULT_OVERALL_TIMEOUT_MS = 60_000
+
+function aborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    const stop = (): void => reject(new DOMException('Aborted', 'AbortError'))
+    if (signal.aborted) stop()
+    else signal.addEventListener('abort', stop, { once: true })
+  })
+}
 
 /**
  * Run one source under its manifest timeout, converting every failure mode into
@@ -69,6 +86,7 @@ export async function runSource(
   scanClassification: Classification,
   parentSignal: AbortSignal,
   log: NonNullable<RunOptions['log']> = () => {},
+  focused = false,
 ): Promise<SourceResult> {
   const manifest = SOURCE_MANIFEST[id]
   const adapter = adapterFor(id)
@@ -87,6 +105,9 @@ export async function runSource(
   // (best-effort, fire-and-forget) in the same call, so every call site only
   // has to make one decision about what happened.
   const record = (outcome: Parameters<typeof recordOutcome>[1]): void => {
+    // We hung up on it. That says nothing about the source, and counting it as
+    // a timeout made healthy sources look broken on the status page.
+    if (parentSignal.aborted && outcome !== 'success') return
     recordOutcome(id, outcome)
     void persistOutcome(id, outcome).catch(() => {})
   }
@@ -95,9 +116,12 @@ export async function runSource(
   try {
     const deps: AdapterDeps = {
       signal: controller.signal,
+      ...(focused ? { focused } : {}),
       log: (event, data) => log(event, { source: id, ...data }),
     }
-    const raw = await adapter.run(ctx, deps)
+    // Raced, not just signalled: a DNS lookup or a retry delay that ignores the
+    // signal would otherwise hold the whole scan open past its limit.
+    const raw = await Promise.race([adapter.run(ctx, deps), aborted(controller.signal)])
 
     const parsed = SourceResultSchema.safeParse(raw)
     if (!parsed.success) {
@@ -170,7 +194,9 @@ export async function* runScan(
 ): AsyncGenerator<ScanEvent> {
   const { overallTimeoutMs = DEFAULT_OVERALL_TIMEOUT_MS, log = () => {} } = options
 
-  const sources = sourcesFor(ctx.scanType).map((s) => s.id)
+  const sources = [
+    ...new Set([...sourcesFor(ctx.scanType).map((s) => s.id), ...(options.extraSources ?? [])]),
+  ]
   yield { type: 'started', sources }
 
   // Classified once per scan rather than once per match.
@@ -201,7 +227,7 @@ export async function* runScan(
     for (const id of sources) {
       pending.set(
         id,
-        runSource(id, ctx, scanClassification, overall.signal, log).then((result) => ({ id, result })),
+        runSource(id, ctx, scanClassification, overall.signal, log, options.focused).then((result) => ({ id, result })),
       )
     }
 
@@ -210,8 +236,10 @@ export async function* runScan(
       pending.delete(settled.id)
       results.push(settled.result)
       yield { type: 'source', result: settled.result }
+      if (options.stopWhen?.(results) === true) break
     }
   } finally {
+    overall.abort()
     clearTimeout(overallTimer)
     options.signal?.removeEventListener('abort', onAbort)
   }

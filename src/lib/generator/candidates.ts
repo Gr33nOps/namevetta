@@ -1,22 +1,23 @@
 /**
  * Pool sizing for a generation run.
  *
- * Split out of `namegen.ts` so the client form and marketing copy can name the
- * numbers without importing a `server-only` module. The engine generates a broad
- * pool and filters it down hard, so these are two different figures: how many
- * explored across directed batches, and how big a filtered pool is worth
- * screening.
+ * Split out of `namegen.ts` so client code can name the numbers without
+ * importing a `server-only` module.
  */
+
+/** Names asked for in each naming style. */
+export const DIRECTION_SIZE = 26
 
 /**
- * Three directed batches of twenty hidden candidates. A weak pool can receive
- * one additional twenty-name refinement before another editorial review.
+ * Names written per round, across four styles.
+ *
+ * Large because most are thrown away: roughly half have a registered .com, and
+ * the judge turns down most of the rest.
  */
-export const CANDIDATE_COUNT = 60
+export const CANDIDATE_COUNT = 4 * DIRECTION_SIZE
 
 /**
- * Maximum quality-ranked candidates forwarded to availability screening.
- * This is a ceiling, not a promise that four will pass the external checks.
+ * Most names the judge may pass on for a full check. A ceiling, not a promise
+ * that four of them will survive it.
  */
-export const TARGET_POOL = 18
-
+export const TARGET_POOL = 16

@@ -186,7 +186,7 @@ the checks that gate pull requests, because a live check is flakier than a mocke
 
 ## Trust details
 
-- **[/methodology](https://namevetta.vercel.app/methodology)** generates the status table,
+- **[/how-it-works](https://namevetta.vercel.app/how-it-works)** generates the status table,
   score weights and per-source confidence ceilings from the manifest that runs at request
   time, so it can't describe a rule the product doesn't enforce.
 - **[/status](https://namevetta.vercel.app/status)** publishes each source's real success

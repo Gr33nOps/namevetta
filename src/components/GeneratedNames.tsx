@@ -25,10 +25,11 @@ export function GeneratedNames({ result, category }: { result: ComparisonResult;
                 <Badge tone={verdict.tone} glyph={false}>{candidate.coverage < 50 ? 'Limited checks' : verdict.label}</Badge>
               </div>
               <h3 className="font-display mt-4 break-words text-2xl font-semibold tracking-tight text-charcoal">{candidate.name}</h3>
-              {candidate.domain ? <p className="mt-2 break-all text-xs text-charcoal-2"><span className="font-mono">{candidate.domain.name}</span> · No registration found</p> : null}
-              {candidate.domain && candidate.domain.comState !== undefined && candidate.domain.comState !== 'no_registration' ? <p className="mt-1 text-xs text-faint">{candidate.domain.comState === 'registered' ? 'The matching .com is registered.' : 'The matching .com could not be verified.'} Confirm the alternative with a registrar.</p> : null}
+              {candidate.why ? <p className="mt-2 text-sm leading-relaxed text-charcoal-2">{candidate.why}</p> : null}
+              {candidate.domain ? <p className="mt-3 break-all text-xs text-ok"><span className="font-mono">{candidate.domain.name}</span> has no registration</p> : null}
+              {candidate.takenOn && candidate.takenOn.length > 0 ? <p className="mt-1 text-xs text-warn">Someone already has this handle on {candidate.takenOn.join(' and ')}.</p> : null}
               {candidate.caps.length > 0 ? <p className="mt-2 text-xs text-warn">Existing uses found. Review check details before choosing.</p> : null}
-              <p className="mt-2 text-sm leading-relaxed text-charcoal-2">{candidate.coverage < 50 ? 'Several sources could not be checked. Review this name before choosing it.' : verdict.detail}</p>
+              <p className="mt-2 text-xs leading-relaxed text-faint">{candidate.coverage < 50 ? 'Several sources could not be checked. Review this name before choosing it.' : verdict.detail}</p>
               <div className="mt-5 border-t border-line pt-4">
                 <div className="flex items-baseline justify-between gap-3 text-sm">
                   <span className="text-charcoal-2">Name check score</span>
@@ -58,7 +59,7 @@ export function GeneratedNames({ result, category }: { result: ComparisonResult;
       </div>
       <p role="status" className="sr-only">{copied ? `${copied} copied` : ''}</p>
       {copyError ? <p role="alert" className="text-sm text-danger">Couldn&rsquo;t copy. Select the name to copy it manually.</p> : null}
-      <p className="text-xs leading-relaxed text-faint">These are starting points, not a guarantee of availability. Check the domains and handles you need before committing. Trademark clearance is separate.</p>
+      <p className="text-xs leading-relaxed text-faint">A domain can be registered by someone else at any moment, so check again before you commit. We don&rsquo;t clear trademarks.</p>
     </div>
   )
 }

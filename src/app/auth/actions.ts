@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { sessionClient } from '@/lib/db/auth'
 import { isDatabaseConfigured } from '@/lib/db/client'
 import { clientIp } from '@/lib/db/identity'
+import { safeNext } from '@/lib/safeNext'
 import { verifyTurnstile } from '@/lib/turnstile'
 
 /**
@@ -65,7 +66,7 @@ export async function signIn(_prev: AuthState, formData: FormData): Promise<Auth
     return { error: 'Those details did not match an account.' }
   }
 
-  redirect('/history')
+  redirect(safeNext(formData.get('next')))
 }
 
 export async function signUp(_prev: AuthState, formData: FormData): Promise<AuthState> {
@@ -99,7 +100,7 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
   const origin = await requestOrigin()
   const { data, error } = await supabase.auth.signUp({
     ...parsed.data,
-    options: { emailRedirectTo: `${origin}/auth/callback?next=/history` },
+    options: { emailRedirectTo: `${origin}/auth/callback?next=${encodeURIComponent(safeNext(formData.get('next')))}` },
   })
 
   if (error !== null) {
@@ -116,7 +117,7 @@ export async function signUp(_prev: AuthState, formData: FormData): Promise<Auth
     }
   }
 
-  redirect('/history')
+  redirect(safeNext(formData.get('next')))
 }
 
 export async function signOut(): Promise<void> {
