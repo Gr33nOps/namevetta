@@ -4,11 +4,11 @@ import { PageHeader } from '@/components/PageHeader'
 
 export const metadata = {
   title: 'Generate names | NameVetta',
-  description: 'Generate name ideas and research the strongest five.',
+  description: 'Describe your idea and get four names with an unregistered .com and no matching company found.',
   alternates: { canonical: '/generate' },
   openGraph: {
     title: 'Generate names | NameVetta',
-    description: 'Generate name ideas and research the strongest five.',
+    description: 'Describe your idea and get four names with an unregistered .com and no matching company found.',
     url: '/generate',
   },
 }
@@ -16,8 +16,8 @@ export const metadata = {
 /**
  * The name generator (§12).
  *
- * Generate a small pool, Quick Check each option, and return the top 5. The
- * generation step is AI, but nothing reaches this page's result without
+ * Writes a large pool, keeps the names whose .com is unregistered, checks those
+ * and returns four. The generation step is AI, but nothing reaches this page's result without
  * having been through the same Quick Check every standalone search uses —
  * an invented name is a starting point, not a claim.
  */

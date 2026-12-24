@@ -13,10 +13,10 @@ it.skipIf(process.env.NAMING_LIVE_CHECK !== '1')(
       const started = Date.now()
       try {
         const result = await complete(request)
-        trace.push({stage:JSON.parse(request.user).stage,elapsedMs:Date.now()-started,model:result.model,tokens:result.completionTokens,output:result.text})
+        trace.push({stage:'candidates' in JSON.parse(request.user) ? 'judge' : 'explore',elapsedMs:Date.now()-started,model:result.model,tokens:result.completionTokens,output:result.text})
         return result
       } catch(error) {
-        trace.push({stage:JSON.parse(request.user).stage,elapsedMs:Date.now()-started,error:error instanceof Error ? error.message : String(error)})
+        trace.push({stage:'candidates' in JSON.parse(request.user) ? 'judge' : 'explore',elapsedMs:Date.now()-started,error:error instanceof Error ? error.message : String(error)})
         throw error
       } finally {
         writeFileSync('artifacts/naming-provider-trace.json',JSON.stringify(trace,null,2))
@@ -39,12 +39,12 @@ it.skipIf(process.env.NAMING_LIVE_CHECK !== '1')(
     if (result.status === 'partial') {
       expect(result.ranked.candidates.length).toBeGreaterThan(0)
       expect(result.ranked.candidates.length).toBeLessThan(4)
-      expect(result.message).toContain("couldn't complete all four")
+      expect(result.message).toMatch(/passed every check/)
     }
     if (result.status !== 'incomplete') {
       for (const candidate of result.ranked.candidates) {
         expect(candidate.caps).toEqual([])
-        expect(candidate.score).toBeGreaterThanOrEqual(65)
+        expect(candidate.score).toBeGreaterThanOrEqual(70)
         expect(candidate.coverage).toBeGreaterThanOrEqual(50)
       }
     }

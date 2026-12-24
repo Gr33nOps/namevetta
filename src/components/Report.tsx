@@ -204,7 +204,7 @@ function ManualVerification({
 export function Report({
   scan,
   aiSummary,
-  onRetrySource,
+  onRetrySources,
   retryingSources,
 }: {
   scan: ReportData
@@ -214,7 +214,7 @@ export function Report({
    * the score.
    */
   aiSummary?: AiSummaryEvent
-  onRetrySource?: (source: SourceId) => void
+  onRetrySources?: (sources: SourceId[]) => void
   retryingSources?: ReadonlySet<SourceId>
 }) {
   const { context, results, viability, coverage } = scan
@@ -261,7 +261,7 @@ export function Report({
   const label = (r: SourceResult): string => SOURCE_MANIFEST[r.source].label
   const attention = [
     flagged.length > 0 ? `${flagged.length} ${flagged.length === 1 ? 'match' : 'matches'} to review` : undefined,
-    manual.length > 0 ? `${manual.length} manual checks` : undefined,
+    manual.length > 0 ? `${manual.length} manual ${manual.length === 1 ? 'check' : 'checks'}` : undefined,
     unverified.length > 0 ? `${unverified.length} incomplete` : undefined,
   ].filter((item): item is string => item !== undefined)
 
@@ -347,14 +347,14 @@ export function Report({
               <p className="max-w-[52ch] text-[14px] text-unknown">
                 No reliable result. This doesn&rsquo;t mean the name is free.
               </p>
-              {onRetrySource !== undefined && retryableUnverified.length > 0 ? (
+              {onRetrySources !== undefined && retryableUnverified.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => retryableUnverified.forEach((r) => onRetrySource(r.source))}
-                  disabled={retryableUnverified.every((r) => retryingSources?.has(r.source) ?? false)}
+                  onClick={() => onRetrySources(retryableUnverified.map((r) => r.source))}
+                  disabled={(retryingSources?.size ?? 0) > 0}
                   className="flex-shrink-0 rounded-full border border-unknown/40 px-3.5 py-1.5 text-sm font-medium text-unknown transition-colors hover:border-charcoal-2 hover:text-charcoal disabled:cursor-wait disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent print:hidden"
                 >
-                  Try {retryableUnverified.length === 1 ? 'it' : 'them'} again
+                  {(retryingSources?.size ?? 0) > 0 ? 'Trying again…' : `Try ${retryableUnverified.length === 1 ? 'it' : 'them'} again`}
                 </button>
               ) : null}
             </div>

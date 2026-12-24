@@ -18,6 +18,15 @@ export const metadata = {
   robots: { index: false, follow: false },
 }
 
+/** A hand-typed "/n/50%" is not valid encoding. Read it as it was typed. */
+function decodeName(raw: string): string {
+  try {
+    return decodeURIComponent(raw).trim()
+  } catch {
+    return raw.trim()
+  }
+}
+
 /**
  * The result, at a URL a person can read.
  *
@@ -29,7 +38,7 @@ export default async function Page({ params, searchParams }: PageProps<'/n/[name
   const { name: raw } = await params
   const query = await searchParams
 
-  const name = decodeURIComponent(raw).trim()
+  const name = decodeName(raw)
   if (name === '' || name.length > MAX_NAME_LENGTH) notFound()
 
   const first = (v: string | string[] | undefined): string | undefined =>

@@ -1,388 +1,149 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { generateNames } from './namegen'
-import { LLMUnavailableError } from '@/lib/providers/llm'
 const complete = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/providers/fallback', () => ({ completeWithFallback: complete }))
-const reply = (value: unknown) => ({
-  text: JSON.stringify(value),
-  model: 'test',
-  promptTokens: 1,
-  completionTokens: 1,
-})
-const analysis = {
-  purpose: 'Remember experiences',
-  audience: 'Media fans',
-  concepts: ['memory', 'taste'],
-  emotions: ['belonging'],
-  vocabulary: ['shelf', 'ticket'],
-  territories: [
-    'personal history',
-    'collection',
-    'story',
-    'taste',
-    'discovery',
-    'culture',
-  ],
+import { LLMUnavailableError } from '@/lib/providers/llm'
+import { generateNames } from './namegen'
+
+interface Row { id: number; name: string; style: string }
+const reply = (value: unknown) => ({ text: JSON.stringify(value), model: 'test', promptTokens: 1, completionTokens: 1 })
+const input = (request: { user: string }) => JSON.parse(request.user) as Record<string, unknown> & { candidates?: Row[] }
+const inputs = () => complete.mock.calls.map(([request]) => input(request))
+const explored = () => inputs().filter((entry) => entry.candidates === undefined)
+const judged = () => inputs().flatMap((entry) => entry.candidates ?? []).map((row) => row.name)
+
+/** Four explorations answered from `batches`, then a judge that likes everything. */
+function healthy(batches: string[][], judge = (rows: Row[]): unknown => ({
+  picks: rows.map(({ id, name }) => ({ id, grade: 'good', score: 90 - id, why: `About ${name}` })),
+})) {
+  let index = 0
+  complete.mockImplementation(async (request) => {
+    const { candidates } = input(request)
+    return reply(candidates === undefined ? { world: ['crust'], names: batches[index++] ?? [] } : judge(candidates))
+  })
 }
+const run = (options = {}, seed?: string) => generateNames('Bakery', 'a bakery', seed, options)
+
 beforeEach(() => {
   complete.mockReset()
 })
-it('finishes cancellation even when a provider ignores its abort signal', async () => {
-  complete.mockImplementation(() => new Promise(() => {}))
-  const controller = new AbortController()
-  const result = generateNames('Website', 'media tracker', undefined, {
-    signal: controller.signal,
-  })
-  controller.abort()
-  expect((await result).status).toBe('unavailable')
-}, 1000)
-it('does not present CamelCase root variations as different directions', async () => {
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore')
-      return reply({ names: ['CandleDrawer', 'CandleWish', 'Yearbook'] })
-    return reply({
-      reviews: input.candidates.map(({ name, id }: { name: string; id: number }) => ({
-        id,
-        scores: Array(9).fill(9),
-        territory: name,
-        issue: '',
-      })),
-    })
-  })
-  expect(await generateNames('Website', 'birthday history', undefined)).toEqual(
-    { status: 'ready', names: ['CandleDrawer', 'Yearbook'] },
-  )
+
+it('asks for four styles, drops famous and repeated names, and explains each pick', async () => {
+  healthy([['Cedar Table', 'Google', 'Bcdfgh'], ['Cedar Tables', 'Copper Apron'], ['Sunday Crumb'], ['Orchard Oven']])
+  const result = await run()
+  expect(new Set(explored().map((entry) => entry.direction)).size).toBe(4)
+  if (result.status !== 'ready') throw new Error('expected names')
+  expect([...result.names].sort()).toEqual(['Cedar Table', 'Copper Apron', 'Orchard Oven', 'Sunday Crumb'])
+  expect(result.reasons['Cedar Table']).toBe('About Cedar Table.')
 })
-it('preserves reviewed names when optional refinement exhausts the provider allowance', async () => {
-  const good = [
-    'Shelfmark',
-    'After the Credits',
-    'Ticket Drawer',
-    'Second Sitting',
-  ]
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore')
-      return reply({
-        names: [
-          ...good,
-          ...Array.from(
-            { length: 16 },
-            (_, i) => `Paper ${String.fromCharCode(97 + i)}garden`,
-          ),
-        ],
-      })
-    if (input.stage === 'refine')
-      throw new LLMUnavailableError('budget_exhausted', 'allowance reached')
-    return reply({
-      reviews: input.candidates.map(({ name, id }: { name: string; id: number }) => ({
-        id,
-        scores: Array(9).fill(good.includes(name) ? 9 : 4),
-        territory: name,
-        issue: '',
-      })),
-    })
-  })
-  expect(await generateNames('Website', 'media tracker', undefined)).toEqual({
-    status: 'ready',
-    names: good,
-  })
+
+it('looks up domains before anyone picks favourites', async () => {
+  healthy([['Cedar Table', 'Copper Apron'], ['Sunday Crumb']])
+  const result = await run({ prepareCandidates: async () => ['Copper Apron'] })
+  expect(judged()).toEqual(['Copper Apron'])
+  expect(result).toMatchObject({ status: 'ready', names: ['Copper Apron'] })
 })
-it('repairs a weak pool without lowering the editorial quality threshold', async () => {
-  let explorations = 0
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore')
-      return reply({
-        names: Array.from(
-          { length: 20 },
-          (_, i) =>
-            `Paper ${String.fromCharCode(97 + explorations)}${String.fromCharCode(97 + i)}garden`,
-        ),
-      })
-    if (input.stage === 'refine') {
-      expect(input.exclude.length).toBeGreaterThan(0)
-      expect(
-        input.rejected.some((entry: { weaknesses: string[] }) =>
-          entry.weaknesses.includes('relevance'),
-        ),
-      ).toBe(true)
-      return reply({
-        names: [
-          'After the Credits',
-          'Shelfmark',
-          'Second Sitting',
-          'Ticket Drawer',
-        ],
-      })
-    }
-    explorations++
-    return reply({
-      reviews: input.candidates.map(({ name, id }: { name: string; id: number }) => ({
-        id,
-        scores: Array(9).fill(name.startsWith('Paper') ? 4 : 9),
-        territory: name,
-        issue: '',
-      })),
-    })
-  })
-  expect(await generateNames('Website', 'media tracker', undefined)).toEqual({
-    status: 'ready',
-    names: [
-      'After the Credits',
-      'Shelfmark',
-      'Second Sitting',
-      'Ticket Drawer',
+
+it('does not call the judge when every .com is registered', async () => {
+  healthy([['Cedar Table']])
+  expect(await run({ prepareCandidates: async () => [] })).toMatchObject({ status: 'unavailable' })
+  expect(judged()).toEqual([])
+})
+
+it('drops names built from a feature word', async () => {
+  healthy([['Premiere Tracker', 'Crescentlog', 'Plushdisk', 'Copper Apron']])
+  await run()
+  expect(judged()).toEqual(['Copper Apron'])
+})
+
+it('drops names too long to use', async () => {
+  healthy([['Lighthousemurmur', 'Copper Apron']])
+  await run()
+  expect(judged()).toEqual(['Copper Apron'])
+})
+
+it('passes earlier names on and rejects them if they come back', async () => {
+  healthy([['Cedar Table', 'Cedar Tables'], ['Copper Apron']])
+  const result = await run({ exclude: ['Cedar Table'] })
+  for (const entry of explored()) expect(entry.avoid).toContain('Cedar Table')
+  expect(result).toMatchObject({ names: ['Copper Apron'] })
+})
+
+it('ignores ids the judge invented or repeated, weak grades and malformed rows', async () => {
+  healthy([['Cedar Table', 'Copper Apron', 'Sunday Crumb']], () => ({
+    picks: [
+      { id: 40, grade: 'strong', score: 99, why: '' },
+      { id: 0, grade: 'good', score: 80, why: '' },
+      { id: 0, grade: 'good', score: 80, why: '' },
+      { id: 1, grade: 'weak', score: 99, why: '' },
+      { id: 'x' },
     ],
-  })
+  }))
+  expect(await run()).toMatchObject({ status: 'ready', names: ['Cedar Table'] })
 })
-it('keeps valid editorial decisions when another row has an invalid territory', async () => {
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze')
-      return reply({
-        ...analysis,
-        territories: analysis.territories.map(
-          (t) => t + ': ' + 'meaningful context '.repeat(6),
-        ),
-      })
-    if (input.stage === 'explore')
-      return reply({ names: ['Shelfmark', 'After the Credits'] })
-    return reply({
-      reviews: [
-        [0, [9, 9, 9, 9, 9, 9, 9, 9, 9], 1, true],
-        [1, [9, 9, 9, 9, 9, 9, 9, 9, 9], 99, false],
-      ],
-    })
-  })
-  expect(await generateNames('Website', 'media tracker', undefined)).toEqual({
-    status: 'ready',
-    names: ['Shelfmark'],
-  })
+
+it('puts a strong name above a higher-scored good one', async () => {
+  healthy([['Cedar Table', 'Copper Apron']], () => ({
+    picks: [{ id: 0, grade: 'good', score: 85, why: '' }, { id: 1, grade: 'strong', score: 80, why: '' }],
+  }))
+  expect(await run()).toMatchObject({ names: ['Copper Apron', 'Cedar Table'] })
 })
-it('deduplicates and bounds analysis vocabulary instead of failing a valid brief', async () => {
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze')
-      return reply({
-        ...analysis,
-        vocabulary: Array(30).fill('shelf').concat('ticket'),
-      })
-    if (input.stage === 'explore') {
-      expect(input.analysis.vocabulary).toEqual(['shelf', 'ticket'])
-      return reply({ names: ['Shelfmark'] })
-    }
-    return reply({ reviews: [[0, [9, 9, 9, 9, 9, 9, 9, 9, 9], 1, true]] })
-  })
-  expect(
-    (await generateNames('Website', 'media tracker', undefined)).status,
-  ).toBe('ready')
+
+it('does not lead with the same word part twice', async () => {
+  healthy([['Wrenloaf', 'Crestloaf', 'Copper Apron']])
+  expect(await run()).toMatchObject({ names: ['Wrenloaf', 'Copper Apron', 'Crestloaf'] })
 })
-it('passes an explicit analysis into exploration and preserves contextual editorial ranking', async () => {
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore') {
-      expect(input.analysis.purpose).toBe('Remember experiences')
-      return reply({
-        names: [
-          'After the Credits',
-          'Shelfmark',
-          'MediaFlow',
-          'MediaHub',
-          'ProgressPulse',
-        ],
-      })
-    }
-    if (input.stage === 'critique')
-      return reply({
-        reviews: input.candidates.map(({ name, id }: { name: string; id: number }) => ({
-          id,
-          scores:
-            name === 'After the Credits'
-              ? [9, 9, 9, 9, 9, 9, 9, 9, 9]
-              : [8, 8, 8, 8, 8, 8, 8, 8, 8],
-          territory: name === 'After the Credits' ? 'story' : 'collection',
-          issue: '',
-        })),
-      })
-    throw new Error('Unexpected stage')
-  })
-  const result = await generateNames(
-    'Website',
-    'media tracking website',
-    undefined,
-    { maxAttempts: 1, curate: true },
-  )
-  expect(result.status).toBe('ready')
-  if (result.status === 'ready') {
-    expect(result.names[0]).toBe('After the Credits')
-    expect(result.names).not.toContain('MediaFlow')
-    expect(result.names).not.toContain('MediaHub')
-    expect(result.names).not.toContain('ProgressPulse')
+
+it('takes dashes out of the reasons and drops overlong ones', async () => {
+  healthy([['Cedar Table', 'Copper Apron']], () => ({
+    picks: [{ id: 0, grade: 'good', score: 80, why: 'warm wood — a shared meal' }, { id: 1, grade: 'good', score: 70, why: 'x'.repeat(200) }],
+  }))
+  expect(await run()).toMatchObject({ reasons: { 'Cedar Table': 'Warm wood, a shared meal.' } })
+})
+
+it('works outwards from the seed and never offers a copy of it', async () => {
+  healthy([['Lumenn', 'Lumenlight', 'Lantern Lane', 'Glowmark']])
+  await run({}, 'Lumen')
+  for (const entry of explored()) {
+    expect(entry.seed).toBe('Lumen')
+    expect(entry.direction).toContain('cannot have')
   }
+  expect(judged()).toEqual(['Lantern Lane', 'Glowmark'])
 })
-it('does not send unreviewed candidates to availability if the critic returns malformed data', async () => {
+
+it('carries on when some styles fail', async () => {
+  let calls = 0
   complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    return reply(
-      input.stage === 'analyze'
-        ? analysis
-        : { names: ['Shelfmark', 'After the Credits'] },
-    )
+    if (input(request).candidates !== undefined) return reply({ picks: [{ id: 0, grade: 'good', score: 80, why: '' }] })
+    if (++calls < 4) throw new LLMUnavailableError('provider_error', 'down')
+    return reply({ names: ['Cedar Table'] })
   })
-  expect(
-    (await generateNames('Website', 'media tracking', undefined)).status,
-  ).toBe('unavailable')
+  expect(await run()).toMatchObject({ status: 'ready', names: ['Cedar Table'] })
 })
-it('interprets compact keep decisions and resolves explicit candidate IDs correctly', async () => {
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore')
-      return reply({
-        names: ['Shelfmark', 'After the Credits', 'Paper Lantern'],
-      })
-    expect(input.candidates).toEqual([
-      { id: 0, name: 'Shelfmark' },
-      { id: 1, name: 'After the Credits' },
-      { id: 2, name: 'Paper Lantern' },
-    ])
-    return reply({
-      reviews: [
-        [1, [9, 9, 9, 9, 9, 9, 9, 9, 9], 2, true],
-        [0, [9, 9, 9, 9, 9, 9, 9, 9, 9], 1, false],
-      ],
-    })
-  })
-  expect(await generateNames('Website', 'media tracker', undefined)).toEqual({
-    status: 'ready',
-    names: ['After the Credits'],
-  })
-})
-it('retries the failed stage without discarding an existing analysis', async () => {
+
+it('does not wait for a style that never answers', async () => {
   vi.useFakeTimers()
-  let explorations = 0
-  complete.mockImplementation(async (request) => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore') {
-      if (explorations++ === 0)
-        throw new LLMUnavailableError('rate_limited', 'busy')
-      return reply({ names: ['After the Credits', 'Shelfmark'] })
-    }
-    return reply({
-      reviews: [
-        {
-          id: 0,
-          scores: [9, 9, 9, 9, 9, 9, 9, 9, 9],
-          territory: 'story',
-          issue: '',
-        },
-      ],
-    })
-  })
   try {
-    const resultPromise = generateNames('Website', 'media tracker', undefined)
-    await vi.runAllTimersAsync()
-    expect((await resultPromise).status).toBe('ready')
-    expect(
-      complete.mock.calls.filter(
-        ([request]) => JSON.parse(request.user).stage === 'analyze',
-      ),
-    ).toHaveLength(1)
+    let calls = 0
+    complete.mockImplementation((request) => {
+      if (input(request).candidates !== undefined) return Promise.resolve(reply({ picks: [{ id: 0, grade: 'good', score: 80, why: '' }] }))
+      return ++calls > 2 ? new Promise(() => {}) : Promise.resolve(reply({ names: [calls === 1 ? 'Cedar Table' : 'Copper Apron'] }))
+    })
+    const pending = run()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect((await pending).status).toBe('ready')
   } finally {
     vi.useRealTimers()
   }
 })
-it('reviews the screened pool rather than spending critique on occupied names', async () => {
-  const prepareCandidates = vi.fn(async () => ['Ticket Orchard'])
-  complete.mockImplementation(async request => {
-    const input = JSON.parse(request.user)
-    if(input.stage === 'analyze') return reply(analysis)
-    if(input.stage === 'explore') return reply({names:['Shelfmark','Ticket Orchard']})
-    expect(input.candidates.map((c: { name: string }) => c.name)).toEqual(['Ticket Orchard'])
-    return reply({reviews:[[0,Array(9).fill(9),0,true]]})
-  })
-  await generateNames('Website','media tracker',undefined,{prepareCandidates} as Parameters<typeof generateNames>[3])
-  expect(prepareCandidates).toHaveBeenCalled()
-})
-it('screens four domain-ready editorial survivors before spending on optional refinement', async () => {
-  const good = ['Shelfmark','After the Credits','Ticket Drawer','Second Sitting']
-  complete.mockImplementation(async request => {
-    const input = JSON.parse(request.user)
-    if(input.stage==='analyze') return reply(analysis)
-    if(input.stage==='explore') return reply({names:[...good,...Array.from({length:16},(_,i)=>`Paper ${String.fromCharCode(97+i)}garden`)]})
-    if(input.stage==='refine') return reply({names:[]})
-    return reply({reviews:input.candidates.map(({ name, id }: { name: string; id: number }) =>({id,scores:Array(9).fill(9),territory:name,issue:''}))})
-  })
-  const result=await generateNames('Website','media tracker',undefined,{prepareCandidates:async()=>good})
-  expect(result).toEqual({status:'ready',names:good})
-  expect(complete.mock.calls.some(([request])=>JSON.parse(request.user).stage==='refine')).toBe(false)
+
+it.each(['no_api_key', 'budget_exhausted', 'rate_limited', 'timeout'] as const)('explains %s and stops the run', async (reason) => {
+  complete.mockRejectedValue(new LLMUnavailableError(reason, 'internal detail'))
+  const result = await run()
+  expect(result).toMatchObject({ status: 'unavailable', final: true })
+  expect(JSON.stringify(result)).not.toContain('internal detail')
 })
 
-it('explores independent naming directions concurrently', async () => {
-  const releases: (() => void)[] = []
-  complete.mockImplementation(async request => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore') {
-      await new Promise<void>(resolve => releases.push(resolve))
-      return reply({ names: ['Shelfmark'] })
-    }
-    return reply({ reviews: [[0, Array(9).fill(9), 0, true]] })
-  })
-  const controller = new AbortController()
-  const pending = generateNames('Website', 'media tracker', undefined, { signal: controller.signal })
-  try {
-    await vi.waitFor(() => expect(releases).toHaveLength(3), { timeout: 500 })
-    releases.forEach(release => release())
-    expect((await pending).status).toBe('ready')
-  } finally {
-    controller.abort()
-    releases.forEach(release => release())
-    await pending
-  }
-})
-
-it('does not let equally good CamelCase compounds crowd out other naming shapes', async () => {
-  const names = ['CandleDrawer', 'TicketOrchard', 'RibbonBasket', 'VelvetWindow', 'Shelfmark', 'Encore', 'After the Credits']
-  complete.mockImplementation(async request => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore') return reply({ names })
-    if (input.stage === 'refine') return reply({ names: [] })
-    return reply({ reviews: input.candidates.map(({ name, id }: { name: string; id: number }) => ({ id, scores: Array(9).fill(9), territory: name, issue: '' })) })
-  })
-  const result = await generateNames('Website', 'media tracker', undefined)
-  expect(result.status).toBe('ready')
-  if (result.status === 'ready') {
-    expect(result.names.slice(0, 4).filter(name => /[a-z][A-Z]/.test(name)).length).toBeLessThanOrEqual(2)
-    expect(result.names.slice(0, 4)).toContain('After the Credits')
-  }
-})
-
-
-it('accepts an editorially usable name without requiring exceptional scores', async () => {
-  complete.mockImplementation(async request => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore') return reply({ names: ['Shelfmark'] })
-    return reply({ reviews: [[0, Array(9).fill(7), 0, true]] })
-  })
-  expect(await generateNames('Website', 'media tracker', undefined)).toEqual({ status: 'ready', names: ['Shelfmark'] })
-})
-
-it('reads complete flat editorial tuples but rejects missing score dimensions', async () => {
-  complete.mockImplementation(async request => {
-    const input = JSON.parse(request.user)
-    if (input.stage === 'analyze') return reply(analysis)
-    if (input.stage === 'explore') return reply({ names: ['Shelfmark', 'Second Sitting'] })
-    return reply({ reviews: [[0, 8, 8, 8, 8, 8, 8, 8, 8, 8, 0, true], [1, 8, 8, 8, 8, 8, 8, 8, 8, 0, true]] })
-  })
-  expect(await generateNames('Website', 'media tracker', undefined)).toEqual({ status: 'ready', names: ['Shelfmark'] })
+it('asks nobody after cancellation', async () => {
+  expect((await run({ signal: AbortSignal.abort() })).status).toBe('unavailable')
+  expect(complete).not.toHaveBeenCalled()
 })

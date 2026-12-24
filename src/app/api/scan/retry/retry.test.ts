@@ -53,29 +53,39 @@ describe('POST /api/scan/retry', () => {
       buildResult({ source: 'npm', status: 'no_conflict' }),
     )
 
-    const response = await post({ context: ctx, results, source: 'npm' })
+    const response = await post({ context: ctx, results, sources: ['npm'] })
     expect(response.status).toBe(200)
 
     const body = (await response.json()) as {
-      result: SourceResult
       summary: { results: SourceResult[]; coverage: number }
     }
-    expect(body.result.status).toBe('no_conflict')
     expect(body.summary.results.find((r) => r.source === 'npm')?.status).toBe('no_conflict')
     // Every other source in the request is untouched.
     expect(body.summary.results.find((r) => r.source === 'github')?.status).toBe('no_conflict')
   })
 
+  it('retries several sources in one request', async () => {
+    const results = baselineResults().map((r) =>
+      r.source === 'npm' || r.source === 'pypi' ? unverifiable(r.source, 'TIMEOUT', 'timed out', true) : r,
+    )
+    for (const id of ['npm', 'pypi'] as const) {
+      registry.adapters[id] = fakeAdapter(id, async () => buildResult({ source: id, status: 'no_conflict' }))
+    }
+    const response = await post({ context: ctx, results, sources: ['npm', 'pypi'] })
+    const body = (await response.json()) as { summary: { results: SourceResult[] } }
+    expect(body.summary.results.filter((r) => r.status !== 'no_conflict')).toEqual([])
+  })
+
   it('refuses to retry a source that is not actually unverified', async () => {
     const results = baselineResults()
-    const response = await post({ context: ctx, results, source: 'npm' })
+    const response = await post({ context: ctx, results, sources: ['npm'] })
     expect(response.status).toBe(400)
   })
 
   it('refuses a source outside this scan type', async () => {
     const results = baselineResults()
     // `web` only runs on Deep Check; this context is a Quick Check.
-    const response = await post({ context: ctx, results, source: 'web' })
+    const response = await post({ context: ctx, results, sources: ['web'] })
     expect(response.status).toBe(400)
   })
 

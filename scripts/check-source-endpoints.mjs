@@ -272,5 +272,24 @@ await check('Hugging Face model search (huggingface discovery)', async () => {
   assert(typeof data?.[0]?.id === 'string', 'a result has a repository id')
 })
 
+// Profile and package pages that say taken or free by status. Each is asked about
+// a name that is certainly taken and one that is certainly not, because these
+// fail by answering the same thing for both.
+const FREE = 'zqxkestrelvolm7'
+const PROBES = [
+  ['X', (n) => `https://publish.x.com/oembed?omit_script=1&url=https://twitter.com/${n}`, 'google', 'application/json'],
+  ['Dribbble', (n) => `https://dribbble.com/${n}`, 'google', 'text/html'],
+  ['CocoaPods', (n) => `https://trunk.cocoapods.org/api/v1/pods/${n}`, 'Alamofire', 'application/json'],
+  ['Deno', (n) => `https://cdn.deno.land/${n}/meta/versions.json`, 'oak', 'application/json'],
+]
+for (const [label, url, taken, accept] of PROBES) {
+  await check(`${label} tells taken from free`, async () => {
+    const status = async (name) => (await fetch(url(name), { headers: { 'user-agent': UA, accept } })).status
+    const [takenStatus, freeStatus] = await Promise.all([status(taken), status(FREE)])
+    assert(takenStatus === 200, `a taken name answers 200 (got ${takenStatus})`)
+    assert(freeStatus === 404 || freeStatus === 403, `a free name does not answer 200 (got ${freeStatus})`)
+  })
+}
+
 console.log(`\n${failures === 0 ? 'All checks passed.' : `${failures} check(s) failed.`}`)
 process.exit(failures === 0 ? 0 : 1)

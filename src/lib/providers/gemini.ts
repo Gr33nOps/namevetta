@@ -1,20 +1,23 @@
 import 'server-only'
+import { deadline } from '@/lib/abort'
 import { env } from '@/lib/env'
 import { isDatabaseConfigured } from '@/lib/db/client'
 import { consumeProviderBudget } from '@/lib/db/quota'
-import { LLMUnavailableError, type LLMProvider } from './llm'
+import { LLMUnavailableError, type LLMProvider, type LLMRequest, type LLMResult } from './llm'
 
-export const geminiProvider: LLMProvider = {
-  id: 'gemini', label: 'Gemini', model: 'gemini-3.8-flash',
-  async complete(request) {
+async function completeWithModel(
+  request: LLMRequest,
+  model: string,
+  timeoutMs: number,
+): Promise<LLMResult> {
     request.signal?.throwIfAborted()
-    const { GEMINI_API_KEY: key, GEMINI_MODEL: model, AI_MONTHLY_BUDGET: budget } = env()
+    const { GEMINI_API_KEY: key, AI_MONTHLY_BUDGET: budget } = env()
     if (!key) throw new LLMUnavailableError('no_api_key', 'The AI service is not configured.')
     if (isDatabaseConfigured() && !await consumeProviderBudget('gemini', budget)) {
       throw new LLMUnavailableError('budget_exhausted', 'The AI allowance has been reached.')
     }
-    // Thinking-enabled critiques of a full pool can take longer than 20 seconds.
-    const signal = AbortSignal.any([AbortSignal.timeout(40_000), ...(request.signal ? [request.signal] : [])])
+    const limit = deadline(timeoutMs, request.signal)
+    const { signal } = limit
     try {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST', signal,
@@ -52,8 +55,34 @@ export const geminiProvider: LLMProvider = {
     } catch (error) {
       if (error instanceof LLMUnavailableError) throw error
       throw new LLMUnavailableError(signal.aborted ? 'timeout' : 'provider_error', 'The AI service could not respond.')
+    } finally {
+      limit.clear()
     }
-  },
+}
+
+/**
+ * The smaller Gemini models, for when the main one is overloaded.
+ *
+ * Their failures are quick 503s and per-minute limits, and each model has a
+ * quota of its own, so the next one is usually able to answer.
+ */
+export async function completeWithFastGemini(request: LLMRequest): Promise<LLMResult> {
+  let failure: unknown
+  for (const model of env().GEMINI_FAST_MODEL.split(',')) {
+    try {
+      return await completeWithModel(request, model, 12_000)
+    } catch (error) {
+      failure = error
+      if (error instanceof LLMUnavailableError && error.reason === 'no_api_key') throw error
+      request.signal?.throwIfAborted()
+    }
+  }
+  throw failure
+}
+
+export const geminiProvider: LLMProvider = {
+  id: 'gemini', label: 'Gemini', model: 'gemini-3.8-flash',
+  complete: (request) => completeWithModel(request, env().GEMINI_MODEL, 30_000),
   // Model metadata costs no tokens and still proves the key and model name work.
   async healthCheck() {
     const { GEMINI_API_KEY: key, GEMINI_MODEL: model } = env()

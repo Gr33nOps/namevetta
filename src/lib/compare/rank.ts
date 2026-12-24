@@ -23,6 +23,10 @@ export interface Candidate {
 export interface RankedCandidate {
   /** Generator-only RDAP observation, separate from overall research scores. */
   domain?: { name: string; checkedAt: string; comState?: 'registered' | 'no_registration' | 'unknown' }
+  /** Generator-only: one line on what the name evokes. */
+  why?: string
+  /** Generator-only: personal-handle sites where someone already has this name. */
+  takenOn?: string[]
   name: string
   /** 1-based position. Ties share a rank. */
   rank: number

@@ -12,6 +12,7 @@
  *     registration status as unverifiable — an honest gap instead of a wrong
  *     answer.
  */
+import { withDeadline } from '@/lib/abort'
 import type { AdapterDeps, SourceAdapter } from '@/lib/core/adapter'
 import type { Category, ScanContext } from '@/lib/core/scan'
 import type { Evidence, SourceResult } from '@/lib/core/types'
@@ -57,9 +58,8 @@ const TLDS_BY_CATEGORY: Partial<Record<Category, string[]>> = {
  * report shows them all.
  *
  * Thirty-seven lookups is a lot more than the four to eight this used to do.
- * They run in bounded batches rather than all at once, because thirty-seven
- * simultaneous RDAP requests from one address is exactly the burst the
- * per-source rate limiter exists to prevent.
+ * They are spread over some twenty registries, so the limit that matters is per
+ * registry, not per scan.
  */
 const ALL_TLDS = [
   'com', 'net', 'org', 'io', 'ai', 'co', 'dev',
@@ -70,8 +70,11 @@ const ALL_TLDS = [
   'ly', 'to', 'fm', 'in',
 ]
 
-/** How many RDAP lookups are in flight at once. */
-const TLD_BATCH = 6
+/** Lookups in flight at one registry. Several TLDs share an RDAP server. */
+const PER_REGISTRY = 3
+
+/** Longest one TLD may take, so a stalled registry costs its own answer only. */
+const TLD_TIMEOUT_MS = 6_000
 
 const DEFAULT_TLDS = ['com', 'io', 'co', 'app']
 
@@ -176,14 +179,14 @@ async function checkViaDns(domain: string, signal: AbortSignal): Promise<DomainC
     return {
       domain,
       state: 'registered',
-      note: `${domain}: no RDAP for this TLD, but DNS shows the name is delegated, so it is registered.`,
+      note: `${domain}: DNS shows the name is delegated, so it is registered.`,
       url: `https://${domain}`,
     }
   }
   return {
     domain,
     state: 'unknown',
-    note: `${domain}: no RDAP service for this TLD and DNS shows no delegation. Registration status could not be verified.`,
+    note: `${domain}: the registry gave no answer and DNS shows no delegation. Registration status could not be verified.`,
   }
 }
 
@@ -269,25 +272,55 @@ export const domainAdapter: SourceAdapter = {
     // Category first, then everything else, so the most relevant answers land
     // first and a timeout costs the least useful ones.
     const preferred = TLDS_BY_CATEGORY[ctx.category] ?? DEFAULT_TLDS
-    const tlds = [...preferred, ...ALL_TLDS.filter((t) => !preferred.includes(t))]
+    const tlds =
+      deps.focused === true
+        ? preferred
+        : [...preferred, ...ALL_TLDS.filter((t) => !preferred.includes(t))]
 
-    const checkOne = async (tld: string): Promise<DomainCheck> => {
+    const checkOne = (tld: string): Promise<DomainCheck> =>
+      withDeadline(TLD_TIMEOUT_MS, deps.signal, (signal) => checkTld(tld, signal))
+
+    const checkTld = async (tld: string, signal: AbortSignal): Promise<DomainCheck> => {
       const domain = `${label}.${tld}`
       const base = bootstrap.get(tld)
+      if (base !== undefined) {
+        try {
+          return await checkViaRdap(domain, base, signal)
+        } catch {
+          // Some registries refuse bursts. DNS below can still prove the name
+          // is taken, and says "unknown" rather than "free" when it cannot.
+        }
+      }
       try {
-        return base === undefined
-          ? await checkViaDns(domain, deps.signal)
-          : await checkViaRdap(domain, base, deps.signal)
+        return await checkViaDns(domain, signal)
       } catch {
         // One TLD failing must not lose the answers for the others.
         return { domain, state: 'unknown', note: `${domain}: lookup failed.` }
       }
     }
 
-    const checks: DomainCheck[] = []
-    for (let i = 0; i < tlds.length; i += TLD_BATCH) {
-      checks.push(...(await Promise.all(tlds.slice(i, i + TLD_BATCH).map(checkOne))))
-    }
+    /*
+      One queue per registry, all queues at once.
+
+      This used to be fixed batches of six TLDs, each waiting for its slowest
+      member, so seven slow answers in different batches added up to twelve
+      seconds and the domain check decided how long every scan took.
+    */
+    const queues = new Map<string, number[]>()
+    tlds.forEach((tld, index) => {
+      const registry = bootstrap.get(tld) ?? DOH_ENDPOINT
+      queues.set(registry, [...(queues.get(registry) ?? []), index])
+    })
+    const checks = new Array<DomainCheck>(tlds.length)
+    await Promise.all(
+      [...queues.values()].flatMap((queue) =>
+        Array.from({ length: Math.min(PER_REGISTRY, queue.length) }, async () => {
+          for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
+            checks[index] = await checkOne(tlds[index]!)
+          }
+        }),
+      ),
+    )
 
     deps.log('domain.checked', { tlds: tlds.length })
 

@@ -10,7 +10,7 @@ import type { AdapterDeps, SourceAdapter } from '@/lib/core/adapter'
 import type { ScanContext } from '@/lib/core/scan'
 import type { Evidence, Match, SourceResult } from '@/lib/core/types'
 import { env } from '@/lib/env'
-import { requestJson, SourceRequestError } from '@/lib/sources/http'
+import { requestJson, SourceRequestError, type HttpOptions } from '@/lib/sources/http'
 import { buildResult, makeEvidence, statusFromMatches, unverifiable } from '@/lib/sources/result'
 import { normalize } from '@/lib/similarity/normalize'
 import { compareNames } from '@/lib/similarity/score'
@@ -65,13 +65,36 @@ interface GhSearch {
   items?: GhRepo[]
 }
 
+/** The token GitHub last refused, so one expired token costs one extra request. */
+let rejectedToken: string | undefined
+
+/**
+ * A GitHub request that survives a bad token.
+ *
+ * GitHub answers 401 to an expired or revoked token even for public data it
+ * would happily serve anonymously, so a stale credential used to take the whole
+ * source down. Retry once without it.
+ */
+async function githubJson<T>(url: string, options: HttpOptions) {
+  try {
+    return await requestJson<T>(url, { ...options, headers: headers() })
+  } catch (cause) {
+    const token = env().GITHUB_TOKEN
+    if (!(cause instanceof SourceRequestError) || cause.status !== 401) throw cause
+    if (token === undefined || token === rejectedToken) throw cause
+    rejectedToken = token
+    console.warn('[github] GITHUB_TOKEN was rejected. Continuing without it at a lower rate limit.')
+    return requestJson<T>(url, { ...options, headers: headers() })
+  }
+}
+
 function headers(): Record<string, string> {
   const token = env().GITHUB_TOKEN
   const base: Record<string, string> = {
     accept: 'application/vnd.github+json',
     'x-github-api-version': '2022-11-28',
   }
-  if (token !== undefined) base.authorization = `Bearer ${token}`
+  if (token !== undefined && token !== rejectedToken) base.authorization = `Bearer ${token}`
   return base
 }
 
@@ -91,9 +114,8 @@ export const githubAdapter: SourceAdapter = {
     // 1. Exact account (covers both users and organizations — GitHub shares one
     //    namespace between them, so a single lookup answers both).
     try {
-      const { status, data } = await requestJson<GhAccount>(`${API}/users/${handle}`, {
+      const { status, data } = await githubJson<GhAccount>(`${API}/users/${handle}`, {
         signal: deps.signal,
-        headers: headers(),
         expectedStatuses: [404],
       })
 
@@ -141,9 +163,9 @@ export const githubAdapter: SourceAdapter = {
     //    leaves the namespace answer above intact, so it degrades to a note.
     try {
       const query = encodeURIComponent(`${handle} in:name`)
-      const { data } = await requestJson<GhSearch>(
+      const { data } = await githubJson<GhSearch>(
         `${API}/search/repositories?q=${query}&per_page=20&sort=stars`,
-        { signal: deps.signal, headers: headers(), expectedStatuses: [404, 422] },
+        { signal: deps.signal, expectedStatuses: [404, 422] },
       )
 
       for (const repo of data?.items ?? []) {
